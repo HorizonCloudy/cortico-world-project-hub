@@ -38,6 +38,16 @@ import {
   type TodoStatus,
 } from './model.ts';
 import { Sandbox, SandboxError, isPathInside, normalizePath } from './sandbox.ts';
+import {
+  autoBlock,
+  coopanionMd,
+  handoffBody,
+  insertUnderSection,
+  replaceAutoBlock,
+  scaffoldFiles,
+  thinkingMd,
+  todoBody,
+} from './scaffold.ts';
 import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type TrashEntry } from './store.ts';
 
 export interface ServiceLog {
@@ -325,6 +335,14 @@ export class ProjectHubService {
     await this.assertRootFree(real);
     const project = await this.store.create(this.buildProject({ ...input, rootDir: real }));
     await this.store.appendAudit({ ts: this.now(), actor, action: 'project.create', projectId: project.id, detail: real, result: 'ok' });
+    if (this.cfg().scaffoldOnCreate !== false) {
+      try {
+        await this.scaffoldProject(project.id, actor);
+      } catch (error) {
+        // 项目已建成;脚手架失败不吞掉项目,但要在日志里看得见。
+        this.log.warn(`脚手架写入失败:${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     return project;
   }
 
@@ -358,6 +376,99 @@ export class ProjectHubService {
       },
       { actor, action: 'project.update' },
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // 主文件夹文档脚手架
+  // -------------------------------------------------------------------------
+
+  /** 在主文件夹生成脚手架文档;已存在的文件一律不覆盖。 */
+  async scaffoldProject(id: string, actor: Actor): Promise<{ created: string[]; skipped: string[] }> {
+    this.rateLimit();
+    const project = await this.store.get(id);
+    const sandbox = this.sandbox();
+    const created: string[] = [];
+    const skipped: string[] = [];
+    for (const file of scaffoldFiles(project, this.now())) {
+      try {
+        await sandbox.writeText(project.rootDir, file.path, file.content, { overwrite: false, createParents: true });
+        created.push(file.path);
+      } catch (error) {
+        if (error instanceof SandboxError && /不允许覆盖/.test(error.message)) {
+          skipped.push(file.path);
+          continue;
+        }
+        throw error;
+      }
+    }
+    await this.store.appendAudit({ ts: this.now(), actor, action: 'project.scaffold', projectId: id, detail: `created=${created.join(',')};skipped=${skipped.join(',')}`, result: 'ok' });
+    return { created, skipped };
+  }
+
+  /** 用当前项目状态重写 TODO.md 与 HANDOFF.md 的自动区块;手写区原样保留。 */
+  async syncProjectDocs(id: string, actor: Actor): Promise<{ updated: string[] }> {
+    this.rateLimit();
+    const project = await this.store.get(id);
+    const sandbox = this.sandbox();
+    const now = this.now();
+    const targets: Array<[string, string, string]> = [
+      ['TODO.md', `# TODO.md · ${project.name}\n\n${autoBlock(todoBody(project))}\n\n## 手写区\n\n`, todoBody(project)],
+      ['HANDOFF.md', `# HANDOFF.md · ${project.name}\n\n${autoBlock(handoffBody(project, now))}\n\n## 交接备注\n\n`, handoffBody(project, now)],
+    ];
+    const updated: string[] = [];
+    for (const [file, initial, body] of targets) {
+      let text = initial;
+      try {
+        text = replaceAutoBlock((await sandbox.readText(project.rootDir, file, { maxChars: 10_000_000 })).text, body);
+        const abs = (await sandbox.resolveForRead(project.rootDir, file)).absolute;
+        await this.store.backup(project.id, abs);
+      } catch (error) {
+        if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+      }
+      await sandbox.writeText(project.rootDir, file, text, { overwrite: true, createParents: true });
+      updated.push(file);
+    }
+    await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: updated.join(','), result: 'ok' });
+    return { updated };
+  }
+
+  /** 往 THINKING.md 追加一条思考日记(文件不存在就初始化)。 */
+  async appendThinking(id: string, input: { text: unknown; title?: unknown }, actor: Actor): Promise<{ path: string; bytes: number }> {
+    this.rateLimit();
+    const project = await this.store.get(id);
+    const text = cleanText(input.text, LIMITS.body, '思考内容');
+    const title = input.title === undefined ? '' : cleanText(input.title, LIMITS.title, '标题', { allowEmpty: true });
+    const entry = `## ${this.now()}${title ? ` · ${title}` : ''}\n\n${text}\n\n`;
+    return this.appendDoc(project, 'THINKING.md', thinkingMd(project), (current) => `${current.replace(/\s*$/, '\n\n')}${entry}`);
+  }
+
+  /** 往 COOPANION.md 追加记录:kind=user(用户所写)或 association(Coopanion 联想)。 */
+  async appendCoopNote(id: string, input: { kind: unknown; text: unknown }, actor: Actor): Promise<{ path: string; bytes: number }> {
+    this.rateLimit();
+    const project = await this.store.get(id);
+    const kind = input.kind === 'user' ? 'user' : input.kind === 'association' ? 'association' : null;
+    if (!kind) throw new Error('kind 只能是 user 或 association');
+    const text = cleanText(input.text, LIMITS.body, '记录内容');
+    const entry = `- ${this.now().slice(0, 16).replace('T', ' ')} · ${kind === 'user' ? '用户' : '联想'}:${text}`;
+    const heading = kind === 'user' ? '## 用户记录' : '## Coopanion 联想';
+    return this.appendDoc(project, 'COOPANION.md', coopanionMd(project), (current) => insertUnderSection(current, heading, entry));
+  }
+
+  private async appendDoc(
+    project: Project,
+    file: string,
+    initial: string,
+    next: (current: string) => string,
+  ): Promise<{ path: string; bytes: number }> {
+    const sandbox = this.sandbox();
+    let current = initial;
+    try {
+      current = (await sandbox.readText(project.rootDir, file, { maxChars: 10_000_000 })).text;
+    } catch (error) {
+      if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+    }
+    const result = await sandbox.writeText(project.rootDir, file, next(current), { overwrite: true, createParents: true });
+    return { path: file, bytes: result.bytes };
   }
 
   // -------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ToolCallContext, ToolDef } from 'cortico/core/types.ts';
@@ -149,5 +150,24 @@ describe('AI 工具面', () => {
 
   it('没有 cognition 通道时明确报错', async () => {
     await expect(call('proj_harness_run', { harnessId: 'cognition', prompt: 'x' })).rejects.toThrow(/host\.cognition/);
+  });
+
+  it('创建项目自动生成脚手架,同步保留手写区,思考与联想可追加', async () => {
+    const project = JSON.parse(await call('proj_create', { name: '脚手架项目', parentDir: managed, folder: 'scaffold-proj' })) as Project;
+    const root = join(managed, 'scaffold-proj');
+    for (const file of ['AGENTS.md', 'CLAUDE.md', 'TODO.md', 'HANDOFF.md', 'THINKING.md', 'COOPANION.md']) {
+      expect(existsSync(join(root, file)), file).toBe(true);
+    }
+    await writeFile(join(root, 'TODO.md'), `${await readFile(join(root, 'TODO.md'), 'utf8')}\n手写备注\n`);
+    await call('proj_todo_add', { projectId: project.id, title: '新任务' });
+    await call('proj_sync_docs', { projectId: project.id });
+    const todo = await readFile(join(root, 'TODO.md'), 'utf8');
+    expect(todo).toContain('手写备注');
+    expect(todo).toContain('新任务');
+    await call('proj_think', { projectId: project.id, text: '我在想下一步。' });
+    expect(await readFile(join(root, 'THINKING.md'), 'utf8')).toContain('我在想下一步。');
+    await call('proj_note', { projectId: project.id, kind: 'user', text: '用户写的内容' });
+    const coop = await readFile(join(root, 'COOPANION.md'), 'utf8');
+    expect(coop.indexOf('用户写的内容')).toBeLessThan(coop.indexOf('## Coopanion 联想'));
   });
 });

@@ -742,6 +742,121 @@
       }
     },
     {
+      "name": "proj_scaffold",
+      "description": "Create the main-folder documents (AGENTS.md, CLAUDE.md, TODO.md, HANDOFF.md, THINKING.md, COOPANION.md) if missing. Never overwrites.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "description": "Project id (see proj_list)."
+          }
+        },
+        "required": [
+          "projectId"
+        ]
+      },
+      "tags": [
+        "act"
+      ],
+      "summary": {
+        "zh": "生成主文件夹脚手架文档(不覆盖已有)。",
+        "en": "Creates main-folder documents (never overwrites)."
+      }
+    },
+    {
+      "name": "proj_sync_docs",
+      "description": "Regenerate the auto blocks of TODO.md and HANDOFF.md from the current project state; handwritten sections are preserved.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "description": "Project id (see proj_list)."
+          }
+        },
+        "required": [
+          "projectId"
+        ]
+      },
+      "tags": [
+        "act"
+      ],
+      "summary": {
+        "zh": "刷新 TODO/HANDOFF 自动区块,保留手写区。",
+        "en": "Refreshes the TODO/HANDOFF auto blocks."
+      }
+    },
+    {
+      "name": "proj_think",
+      "description": "Append a thought-journal entry to THINKING.md (the persona diary).",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "description": "Project id (see proj_list)."
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "text"
+        ]
+      },
+      "tags": [
+        "act"
+      ],
+      "summary": {
+        "zh": "往 THINKING.md 追加一条思考日记。",
+        "en": "Appends a thought-journal entry."
+      }
+    },
+    {
+      "name": "proj_note",
+      "description": "Append to COOPANION.md: what the user wrote (kind=user) or Coopanion associations about the project (kind=association).",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "description": "Project id (see proj_list)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "association"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "kind",
+          "text"
+        ]
+      },
+      "tags": [
+        "act"
+      ],
+      "summary": {
+        "zh": "往 COOPANION.md 追加用户记录或联想。",
+        "en": "Appends a user note or association."
+      }
+    },
+    {
       "name": "proj_harness_run",
       "description": "Delegate a task to an allowlisted harness (external CLI) or to the host cognition channel. External runs may need human approval first.",
       "parameters": {

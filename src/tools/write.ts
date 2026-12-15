@@ -105,5 +105,15 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
 
     proj_export: async (args) =>
       json(await svc.exportProject(reqStr(args, 'projectId'), optStr(args, 'path'), 'ai')),
+
+    proj_scaffold: async (args) => json(await svc.scaffoldProject(reqStr(args, 'projectId'), 'ai')),
+
+    proj_sync_docs: async (args) => json(await svc.syncProjectDocs(reqStr(args, 'projectId'), 'ai')),
+
+    proj_think: async (args) =>
+      json(await svc.appendThinking(reqStr(args, 'projectId'), { text: reqStr(args, 'text'), title: optStr(args, 'title') }, 'ai')),
+
+    proj_note: async (args) =>
+      json(await svc.appendCoopNote(reqStr(args, 'projectId'), { kind: reqStr(args, 'kind'), text: reqStr(args, 'text') }, 'ai')),
   });
 }

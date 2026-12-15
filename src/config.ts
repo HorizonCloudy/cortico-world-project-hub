@@ -31,6 +31,8 @@ export interface HarnessEntryConfig {
  */
 export interface ProjectHubConfigSection {
   enabled: boolean;
+  /** 新建项目时在主文件夹生成脚手架文档(AGENTS/CLAUDE/TODO/HANDOFF/THINKING/COOPANION)。 */
+  scaffoldOnCreate: boolean;
   /** 人类纳管的根目录;AI 只能在这些目录之内读写。 */
   managedDirs: string[];
   /** 人类批准的外部 Harness 白名单。 */
@@ -59,6 +61,7 @@ export interface ProjectHubConfigSection {
 
 export const PROJECT_HUB_DEFAULTS: ProjectHubConfigSection = {
   enabled: false,
+  scaffoldOnCreate: true,
   managedDirs: [],
   harnesses: [],
   docWatchEnabled: true,
@@ -91,6 +94,12 @@ export const PROJECT_HUB_CONFIG_GROUP: ConfigGroup = {
     title: '项目与提案',
     description: '纳管目录与 Harness 白名单在「设置与安全」面板里管理;这里是可以直接调的标量项。',
     properties: {
+      'worlds.project-hub.scaffoldOnCreate': {
+        type: 'boolean',
+        title: '新建项目时生成文档脚手架',
+        description: '在主文件夹初始化 AGENTS.md、CLAUDE.md、TODO.md、HANDOFF.md、THINKING.md、COOPANION.md;已存在的文件不覆盖。',
+        'x-hot': true,
+      },
       'worlds.project-hub.docWatchEnabled': {
         type: 'boolean',
         title: '监控文档变化',
