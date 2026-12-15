@@ -439,6 +439,34 @@ function h(ui, tag, className, text) {
   return node;
 }
 
+function icon(ui, name, cls) {
+  return h(ui, 'span', `ph-ico ph-ico--${name} ${cls || ''}`.trim());
+}
+
+function iconWithText(ui, name, text) {
+  const wrap = h(ui, 'span', 'ph-inline-icon');
+  wrap.append(icon(ui, name), h(ui, 'span', null, text));
+  return wrap;
+}
+
+function iconButton(ctx, name, label, cls, onClick, opts) {
+  const b = button(ctx, '', cls, onClick, opts);
+  b.append(icon(ctx.ui, name), h(ctx.ui, 'span', null, label));
+  return b;
+}
+
+function linkIconButton(ui, name, label, onClick, cls) {
+  const b = linkButton(ui, '', onClick, cls);
+  b.append(icon(ui, name), h(ui, 'span', null, label));
+  return b;
+}
+
+function folderIcon(ui, soft, iconName) {
+  const wrap = h(ui, 'span', `ph-foldericon ${soft ? 'ph-foldericon--soft' : ''}`.trim());
+  wrap.append(icon(ui, iconName || 'folder'));
+  return wrap;
+}
+
 function append(parent, ...items) {
   for (const item of items) {
     if (item === undefined || item === null || item === false) continue;
@@ -630,8 +658,9 @@ function openModal(ctx, title, opts) {
   const modal = h(ui, 'div', 'ph-modal');
   const head = h(ui, 'div', 'ph-modal__head');
   titleEl = h(ui, 'div', 'ph-modal__title', title);
-  const closeBtn = h(ui, 'button', 'ph-modal__close', '×');
+  const closeBtn = h(ui, 'button', 'ph-modal__close', '');
   closeBtn.type = 'button';
+  closeBtn.append(icon(ui, 'x'));
   closeBtn.title = pickCloseTitle(ctx);
   append(head, titleEl, closeBtn);
   append(modal, head, wrapper);
@@ -748,7 +777,8 @@ function buildMiniRail(ui, t, project, summary) {
   const stations = h(ui, 'div', 'ph-mini-rail__stations');
   for (const step of shown) {
     const st = h(ui, 'div', 'ph-ministation');
-    const dot = h(ui, 'div', `ph-minidot ph-minidot--${step.status === 'done' ? 'done' : step.status === 'doing' ? 'doing' : step.status === 'blocked' ? 'blocked' : 'todo'}`, step.status === 'done' ? '✓' : '');
+    const dot = h(ui, 'div', `ph-minidot ph-minidot--${step.status === 'done' ? 'done' : step.status === 'doing' ? 'doing' : step.status === 'blocked' ? 'blocked' : 'todo'}`);
+    if (step.status === 'done') dot.append(icon(ui, 'check'));
     const label = h(ui, 'div', `ph-ministation__label ${step.status === 'doing' ? 'is-active' : ''}`, step.title);
     st.append(dot, label);
     stations.append(st);
@@ -775,7 +805,8 @@ function buildStaticRail(ui, labels, activeIndex) {
   const stations = h(ui, 'div', 'ph-previewrail__stations');
   labels.forEach((label, i) => {
     const st = h(ui, 'div', 'ph-previewstation');
-    const dot = h(ui, 'div', `ph-minidot ph-minidot--${i < activeIndex ? 'done' : i === activeIndex ? 'doing' : 'todo'}`, i < activeIndex ? '✓' : '');
+    const dot = h(ui, 'div', `ph-minidot ph-minidot--${i < activeIndex ? 'done' : i === activeIndex ? 'doing' : 'todo'}`);
+    if (i < activeIndex) dot.append(icon(ui, 'check'));
     st.append(dot, h(ui, 'div', `ph-mini-rail__label ${i === activeIndex ? 'is-active' : ''}`, label));
     stations.append(st);
   });
@@ -878,9 +909,9 @@ function mountOverview(ctx) {
     left.append(h(ui, 'span', 'ph-sync__sub', summary));
     const right = h(ui, 'div', 'ph-topbar__actions');
     if (state.managedDirs?.length && state.projects?.length) {
-      right.append(linkButton(ui, `＋ ${t.newProject}`, () => openProjectForm('create'), 'ph-link--accent'));
+      right.append(linkIconButton(ui, 'plus', t.newProject, () => openProjectForm('create'), 'ph-link--accent'));
     }
-    right.append(linkButton(ui, `↻ ${t.refresh}`, () => { void load(true); }));
+    right.append(linkIconButton(ui, 'refresh', t.refresh, () => { void load(true); }));
     append(bar, left, right);
     return bar;
   }
@@ -917,15 +948,15 @@ function mountOverview(ctx) {
 
     const boundary = h(ui, 'div', 'ph-boundary');
     const allow = h(ui, 'div', 'ph-boundary__allow');
-    const allowIcon = h(ui, 'span', 'ph-foldericon', '▢');
+    const allowIcon = folderIcon(ui);
     const allowText = h(ui, 'div', 'ph-boundary__text');
     allowText.append(h(ui, 'div', 'ph-micro', t.onlyThisDir));
     allowText.append(h(ui, 'div', 'ph-mono ph-boundary__path', t.dirPlaceholder + '\\*'));
     const allowState = h(ui, 'span', 'ph-state ph-state--ok', t.readWrite);
     append(allow, allowIcon, allowText, allowState);
-    const lock = h(ui, 'span', 'ph-boundary__lock', '⌁');
+    const lock = icon(ui, 'lock', 'ph-boundary__lock');
     const block = h(ui, 'div', 'ph-boundary__block');
-    block.append(h(ui, 'span', 'ph-ban', '⊘'));
+    block.append(icon(ui, 'ban', 'ph-ban'));
     const blockText = h(ui, 'div', 'ph-boundary__text');
     blockText.append(h(ui, 'div', 'ph-micro', t.otherPlaces));
     blockText.append(h(ui, 'div', 'ph-boundary__blocked', t.noReadWrite));
@@ -935,7 +966,7 @@ function mountOverview(ctx) {
 
     const row = h(ui, 'div', 'ph-row ph-row--wrap');
     const inputWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
-    inputWrap.append(h(ui, 'span', 'ph-inputwrap__icon', '▢'));
+    inputWrap.append(icon(ui, 'folder', 'ph-inputwrap__icon'));
     const dirInput = textInput(ui, '', t.dirPlaceholder, 'ph-input--bare ph-mono');
     inputWrap.append(dirInput);
     const pickBtn = button(ctx, t.chooseDir, 'ph-btn ph-btn--outline', async () => { await pickInto(dirInput); });
@@ -944,14 +975,14 @@ function mountOverview(ctx) {
     append(row, inputWrap, pickBtn, addBtn);
     setup.append(row);
     const hint = h(ui, 'div', 'ph-hintline');
-    hint.append(h(ui, 'span', 'ph-hinticon', 'ⓘ'), h(ui, 'span', null, t.dirInputHint));
+    hint.append(icon(ui, 'info', 'ph-hinticon'), h(ui, 'span', null, t.dirInputHint));
     setup.append(hint);
 
     const preview = h(ui, 'div', 'ph-afteradd');
-    const pi = h(ui, 'span', 'ph-foldericon ph-foldericon--soft', '▢');
+    const pi = folderIcon(ui, true, 'folder-check');
     const pt = h(ui, 'div', 'ph-afteradd__text');
     pt.append(h(ui, 'div', 'ph-micro', t.afterAdd), h(ui, 'div', 'ph-afteradd__line', t.afterAddPreview));
-    preview.append(pi, pt, h(ui, 'span', 'ph-arrow', '→'));
+    preview.append(pi, pt, icon(ui, 'arrow-right', 'ph-arrow'));
     setup.append(preview);
     wrap.append(setup);
 
@@ -972,14 +1003,17 @@ function mountOverview(ctx) {
     wrap.append(after);
 
     const trust = h(ui, 'div', 'ph-trust');
-    for (const [title, desc] of t.trust) {
+    const trustIcons = ['shield-check', 'archive', 'rotate-ccw'];
+    t.trust.forEach(([title, desc], trustIndex) => {
       const item = h(ui, 'div', 'ph-trust__item');
-      item.append(h(ui, 'span', 'ph-trust__icon', '✓'));
+      const trustIcon = h(ui, 'span', 'ph-trust__icon');
+      trustIcon.append(icon(ui, trustIcons[trustIndex] || 'check'));
+      item.append(trustIcon);
       const txt = h(ui, 'div', 'ph-trust__text');
       txt.append(h(ui, 'div', 'ph-trust__title', title), h(ui, 'div', 'ph-trust__desc', desc));
       item.append(txt);
       trust.append(item);
-    }
+    });
     wrap.append(trust);
     return wrap;
   }
@@ -1031,7 +1065,7 @@ function mountOverview(ctx) {
     const name = textInput(ui, '', t.projectNamePh);
     const rootWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
     const root = textInput(ui, '', t.rootPh, 'ph-input--bare ph-mono');
-    rootWrap.append(h(ui, 'span', 'ph-inputwrap__icon', '▢'), root);
+    rootWrap.append(icon(ui, 'folder', 'ph-inputwrap__icon'), root);
     const pick = button(ctx, t.chooseDir, 'ph-btn ph-btn--outline', async () => { await pickInto(root); });
     const summary = textInput(ui, '', t.summaryPh);
     append(grid, field(ui, t.projectNameLabel, name), field(ui, t.joinLabel + ' · ' + t.rootLabel, append(h(ui, 'div', 'ph-row'), rootWrap, pick)), field(ui, t.summaryLabel, summary));
@@ -1293,7 +1327,7 @@ function mountOverview(ctx) {
       txt.append(h(ui, 'div', 'ph-chain__title', label), h(ui, 'div', 'ph-chain__sub', sub));
       append(item, num, txt);
       items.append(item);
-      if (i < a.chain.length - 1) items.append(h(ui, 'span', 'ph-chain__arrow', '›'));
+      if (i < a.chain.length - 1) items.append(icon(ui, 'chevron-right', 'ph-chain__arrow'));
     });
     chain.append(items);
     el.append(chain);
@@ -1329,10 +1363,11 @@ function mountOverview(ctx) {
     const nextEl = h(ui, 'div', 'ph-projrow__next');
     const nextTxt = h(ui, 'div', 'ph-projrow__nexttxt');
     nextTxt.append(h(ui, 'div', 'ph-micro', t.nextLabel), h(ui, 'div', 'ph-projrow__action', next.label));
-    const arrow = button(ctx, '→', `ph-round ${selected ? 'ph-round--primary' : ''}`.trim(), async () => {
+    const arrow = button(ctx, '', `ph-round ${selected ? 'ph-round--primary' : ''}`.trim(), async () => {
       selectedId = summary.id;
       await next.run();
     }, { stop: true, title: next.label });
+    arrow.append(icon(ui, 'arrow-right'));
     append(nextEl, nextTxt, arrow);
     append(row, info, rail, nextEl);
     row.addEventListener('click', () => {
@@ -1413,7 +1448,7 @@ function mountOverview(ctx) {
       const name = textInput(ui, '', t.projectNamePh);
       const rootWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
       const root = textInput(ui, '', t.rootPh, 'ph-input--bare ph-mono');
-      rootWrap.append(h(ui, 'span', 'ph-inputwrap__icon', '▢'), root);
+      rootWrap.append(icon(ui, 'folder', 'ph-inputwrap__icon'), root);
       const pick = button(ctx, t.chooseDir, 'ph-btn ph-btn--outline', async () => { await pickInto(root); });
       const rootField = append(h(ui, 'div', 'ph-row'), rootWrap, pick);
       const summary = textInput(ui, '', t.summaryPh);
@@ -1443,7 +1478,9 @@ function mountOverview(ctx) {
     const notes = h(ui, 'div', 'ph-preview__notes');
     for (const note of t.previewNotes) {
       const n = h(ui, 'div', 'ph-note');
-      n.append(h(ui, 'span', 'ph-note__check', '✓'), h(ui, 'span', null, note));
+      const checkIcon = h(ui, 'span', 'ph-note__check');
+      checkIcon.append(icon(ui, 'check'));
+      n.append(checkIcon, h(ui, 'span', null, note));
       notes.append(n);
     }
     preview.append(notes);
@@ -1454,7 +1491,7 @@ function mountOverview(ctx) {
     left.append(h(ui, 'span', null, emptyMode === 'create' ? t.hasFolder : t.hasFolderNew));
     left.append(linkButton(ui, emptyMode === 'create' ? t.joinLink : t.newLink, () => { emptyMode = emptyMode === 'create' ? 'join' : 'create'; render(); }, 'ph-link--accent'));
     const right = h(ui, 'div', 'ph-altrow__right');
-    right.append(linkButton(ui, `⚙ ${t.manageDirs}`, () => openInfoModal(t.manageDirs, [L('纳管目录在「设置与安全」页签里管理。', 'Managed folders are managed in the Settings & Safety tab.'), t.dirsDesc])));
+    right.append(linkIconButton(ui, 'settings', t.manageDirs, () => openInfoModal(t.manageDirs, [L('纳管目录在「设置与安全」页签里管理。', 'Managed folders are managed in the Settings & Safety tab.'), t.dirsDesc])));
     append(alt, left, right);
     wrap.append(alt);
     return wrap;
@@ -1522,7 +1559,8 @@ function buildProjectRail(ctx, t, project, selectedStepId, onSelect) {
     btn.addEventListener('click', () => onSelect(step.id));
     const nodeWrap = h(ui, 'div', 'ph-station__nodewrap');
     if (current) nodeWrap.append(h(ui, 'div', 'ph-station__now', t.now));
-    const node = h(ui, 'div', `ph-node ph-node--${step.status}`, step.status === 'done' ? '✓' : '');
+    const node = h(ui, 'div', `ph-node ph-node--${step.status}`);
+    if (step.status === 'done') node.append(icon(ui, 'check'));
     nodeWrap.append(node);
     const title = h(ui, 'div', 'ph-station__title', step.title);
     const metaText = step.status === 'doing' || step.status === 'blocked'
@@ -1752,7 +1790,7 @@ function mountProject(ctx) {
     }
     m.body.append(listEl);
     m.foot.append(modalActions(ui,
-      button(ctx, `＋ ${t.writeProposal}`, 'ph-btn ph-btn--outline', () => openProposalModal(null)),
+      iconButton(ctx, 'plus', t.writeProposal, 'ph-btn ph-btn--outline', () => openProposalModal(null)),
       button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
   }
 
@@ -1872,7 +1910,9 @@ function mountProject(ctx) {
     card.append(h(ui, 'h3', 'ph-decision__title', active.title));
     card.append(h(ui, 'p', 'ph-copy ph-decision__body', clip(active.body || t.empty, 88)));
     const ctaLabel = active.status === 'review' ? t.reviewShort : active.status === 'draft' ? t.editProposal : t.open;
-    card.append(button(ctx, `${ctaLabel} →`, 'ph-btn ph-btn--primary ph-btn--block', () => openProposalModal(active)));
+    const ctaBtn = button(ctx, '', 'ph-btn ph-btn--primary ph-btn--block', () => openProposalModal(active));
+    ctaBtn.append(h(ui, 'span', null, ctaLabel), icon(ui, 'arrow-right'));
+    card.append(ctaBtn);
     const note = active.status === 'review' ? t.proposalNoteReview : active.status === 'draft' ? t.proposalNoteDraft : t.proposalNoteDecided;
     card.append(h(ui, 'div', 'ph-decision__note', note));
     if (proposals.length > 1) {
@@ -1964,7 +2004,9 @@ function mountProject(ctx) {
       if (!visible.length) list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', filter === 'all' ? t.emptyStepTasks : t.emptyFilterTasks));
       for (const task of visible) {
         const row = h(ui, 'div', `ph-task ${task.status === 'doing' ? 'is-doing' : ''}`.trim());
-        const check = h(ui, 'button', `ph-check ${task.status === 'done' ? 'is-done' : task.status === 'doing' ? 'is-doing' : ''}`.trim(), task.status === 'done' ? '✓' : task.status === 'doing' ? '▪' : '');
+        const check = h(ui, 'button', `ph-check ${task.status === 'done' ? 'is-done' : task.status === 'doing' ? 'is-doing' : ''}`.trim(), '');
+        if (task.status === 'done') check.append(icon(ui, 'check'));
+        else if (task.status === 'doing') check.append(h(ui, 'span', 'ph-check__square', ''));
         check.type = 'button';
         check.addEventListener('click', async () => {
           if (task.status === 'done') return;
@@ -1982,7 +2024,7 @@ function mountProject(ctx) {
         } else if (task.status === 'doing') {
           row.append(badge(ui, statusLabel(t, 'todo', 'doing'), 'accent'));
         } else {
-          const start = button(ctx, `▷ ${t.startTask}`, 'ph-btn ph-btn--outline ph-btn--sm', async () => {
+          const start = iconButton(ctx, 'play', t.startTask, 'ph-btn ph-btn--outline ph-btn--sm', async () => {
             const res = await call(ctx, t, 'updateTodo', [project.id, task.id, { status: 'doing' }]);
             if (res === undefined) return;
             await loadProject();
@@ -2002,7 +2044,7 @@ function mountProject(ctx) {
     card.append(list);
 
     const addRow = h(ui, 'div', 'ph-addtask');
-    addRow.append(h(ui, 'span', 'ph-addtask__plus', '＋'));
+    addRow.append(icon(ui, 'plus', 'ph-addtask__plus'));
     const addInput = textInput(ui, '', t.addTodoPh, 'ph-input--bare ph-grow');
     const priority = selectInput(ui, ['low', 'normal', 'high', 'urgent'].map((v) => ({ value: v, label: statusLabel(t, 'priority', v) })), 'normal', 'ph-select--sm');
     const doAdd = async () => {
@@ -2050,7 +2092,8 @@ function mountProject(ctx) {
     }
     const head = h(ui, 'div', 'ph-panelhead');
     const left = h(ui, 'div', 'ph-panelhead__left');
-    const mark = h(ui, 'div', 'ph-mark', '▢');
+    const mark = h(ui, 'div', 'ph-mark');
+    mark.append(icon(ui, 'folder'));
     const titleWrap = h(ui, 'div', 'ph-panelhead__titles');
     const titleRow = h(ui, 'div', 'ph-panelhead__titlerow');
     titleRow.append(h(ui, 'h1', 'ph-h1 ph-h1--project', project.name), statusBadge(ui, t, 'project', project.status));
@@ -2064,7 +2107,7 @@ function mountProject(ctx) {
     actions.append(
       switcher,
       button(ctx, t.settingsBtn, 'ph-btn ph-btn--outline', openProjectSettings),
-      button(ctx, `↗ ${t.exportProject}`, 'ph-btn ph-btn--outline', exportProject),
+      iconButton(ctx, 'arrow-up-right', t.exportProject, 'ph-btn ph-btn--outline', exportProject),
     );
     append(head, left, actions);
     panel.append(head);
@@ -2075,11 +2118,11 @@ function mountProject(ctx) {
     const band = h(ui, 'section', 'ph-band');
     const bHead = h(ui, 'div', 'ph-band__head');
     const bL = h(ui, 'div', 'ph-band__left');
-    bL.append(h(ui, 'span', 'ph-band__icon', '↝'), h(ui, 'span', 'ph-band__title', t.routeTitle), h(ui, 'span', 'ph-band__hint', t.routeHint));
+    bL.append(icon(ui, 'route', 'ph-band__icon'), h(ui, 'span', 'ph-band__title', t.routeTitle), h(ui, 'span', 'ph-band__hint', t.routeHint));
     const bR = h(ui, 'div', 'ph-band__right');
     bR.append(h(ui, 'span', 'ph-band__progress', t.routeProgress(doneSteps, stepsList.length, pct)));
     bR.append(meter(ui, pct, 'ph-meter--sm'));
-    bR.append(button(ctx, `＋ ${t.addStep}`, 'ph-btn ph-btn--ghost ph-btn--sm', openAddStep));
+    bR.append(iconButton(ctx, 'plus', t.addStep, 'ph-btn ph-btn--ghost ph-btn--sm', openAddStep));
     append(bHead, bL, bR);
     band.append(bHead);
     band.append(buildProjectRail(ctx, t, project, selectedStepId, (id) => { selectedStepId = id; filter = 'all'; showDone = false; render(); }));
@@ -2197,7 +2240,7 @@ function mountDelegate(ctx) {
     append(top, who, wait);
     const title = h(ui, 'h2', 'ph-pending__title', firstLine(run.prompt, 54) || t.reviewRun);
     const meta = h(ui, 'div', 'ph-metarow');
-    meta.append(h(ui, 'span', null, `▢ ${projectLabel(run.projectId)}`));
+    meta.append(iconWithText(ui, 'folder', projectLabel(run.projectId)));
     meta.append(h(ui, 'span', 'ph-metarow__dot', ''));
     meta.append(h(ui, 'span', null, `${t.workdir} ${projectLabel(run.projectId) === t.noProjectLabel ? '—' : (harness ? cwdLabel(harness) : t.cwdProject)}`));
     meta.append(h(ui, 'span', 'ph-metarow__dot', ''));
@@ -2217,13 +2260,13 @@ function mountDelegate(ctx) {
     const facts = h(ui, 'div', 'ph-facts');
     for (const fact of t.gateFacts) {
       const item = h(ui, 'div', 'ph-fact');
-      item.append(h(ui, 'span', 'ph-fact__check', '✓'), h(ui, 'span', null, fact));
+      item.append(icon(ui, 'check', 'ph-fact__check'), h(ui, 'span', null, fact));
       facts.append(item);
     }
     gateBody.append(facts);
     const actions = h(ui, 'div', 'ph-gate__actions');
     actions.append(
-      button(ctx, `▶ ${t.approveRun}`, 'ph-btn ph-btn--primary', () => decideRun(run, true)),
+      iconButton(ctx, 'play', t.approveRun, 'ph-btn ph-btn--primary', () => decideRun(run, true)),
       button(ctx, t.denyRun, 'ph-btn ph-btn--outline', () => decideRun(run, false)),
       h(ui, 'span', 'ph-gate__note', t.approveGateHint),
     );
@@ -2351,7 +2394,7 @@ function mountDelegate(ctx) {
     left.append(h(ui, 'span', 'ph-sync__main', pendingCount ? t.pendingCount(pendingCount) : t.noPendingTitle));
     if (pendingCount) left.append(h(ui, 'span', 'ph-sync__sub', t.firstPendingDesc(harnessLabel(state.pending[0].harnessId))));
     const right = h(ui, 'div', 'ph-sync');
-    right.append(h(ui, 'span', 'ph-lockglyph', '▣'), h(ui, 'span', 'ph-sync__sub', state.requireApproval ? t.approvalRequired : t.approvalOff));
+    right.append(icon(ui, 'lock', 'ph-lockglyph'), h(ui, 'span', 'ph-sync__sub', state.requireApproval ? t.approvalRequired : t.approvalOff));
     append(top, left, right);
     panel.append(top);
 
@@ -2368,7 +2411,9 @@ function mountDelegate(ctx) {
     panel.append(cols);
 
     const foot = h(ui, 'div', 'ph-panelfoot');
-    foot.append(h(ui, 'span', 'ph-panelfoot__left', `⌂ ${t.footerAudit}`), h(ui, 'span', 'ph-panelfoot__right ph-mono', t.defaultLimits));
+    const footL = h(ui, 'span', 'ph-panelfoot__left');
+    footL.append(icon(ui, 'lock'), h(ui, 'span', null, t.footerAudit));
+    foot.append(footL, h(ui, 'span', 'ph-panelfoot__right ph-mono', t.defaultLimits));
     panel.append(foot);
   }
 
@@ -2604,7 +2649,7 @@ function mountSettings(ctx) {
       const lower = dir.toLowerCase();
       const count = state.projects.filter((p) => String(p.rootDir || '').toLowerCase().startsWith(lower)).length;
       const row = h(ui, 'div', 'ph-dirrow');
-      row.append(h(ui, 'span', 'ph-foldericon', '▢'));
+      row.append(folderIcon(ui));
       const txt = h(ui, 'div', 'ph-dirrow__text');
       txt.append(h(ui, 'div', 'ph-mono ph-dirrow__path', dir), h(ui, 'div', 'ph-dirrow__meta', t.dirMeta(count)));
       row.append(txt, button(ctx, t.remove, 'ph-link ph-link--quiet', () => removeDirectory(dir)));
@@ -2614,7 +2659,7 @@ function mountSettings(ctx) {
     card.append(list);
     const add = h(ui, 'div', 'ph-adddir');
     const inputWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
-    inputWrap.append(h(ui, 'span', 'ph-inputwrap__icon', '▢'));
+    inputWrap.append(icon(ui, 'folder', 'ph-inputwrap__icon'));
     const input = textInput(ui, dirDraft, t.dirNewPh, 'ph-input--bare ph-mono');
     input.addEventListener('input', () => { dirDraft = input.value; });
     inputWrap.append(input);
@@ -2654,7 +2699,7 @@ function mountSettings(ctx) {
       list.append(row);
     }
     card.append(list);
-    card.append(button(ctx, `＋ ${t.addHarnessTitle}`, 'ph-btn ph-btn--outline ph-btn--block', openAddHarness));
+    card.append(iconButton(ctx, 'plus', t.addHarnessTitle, 'ph-btn ph-btn--outline ph-btn--block', openAddHarness));
     card.append(h(ui, 'div', 'ph-hint', L('外部运行默认需要你批准，且随时可以取消。', 'External runs need your approval by default and can be cancelled.')));
     return card;
   }
@@ -2711,7 +2756,7 @@ function mountSettings(ctx) {
     const right = h(ui, 'div', 'ph-safety__actions');
     const legend = h(ui, 'span', 'ph-legend');
     legend.append(h(ui, 'span', 'ph-warnmark', ''), h(ui, 'span', null, t.riskLegend));
-    right.append(legend, button(ctx, `✓ ${t.saveSafety}`, 'ph-btn ph-btn--primary', saveSafety));
+    right.append(legend, iconButton(ctx, 'check', t.saveSafety, 'ph-btn ph-btn--primary', saveSafety));
     append(head, left, right);
     wrap.append(head);
     const leftKeys = ['docWatchEnabled', 'docWatchIntervalSec', 'maxFileBytes', 'maxWritesPerMinute', 'auditRetentionDays'];
@@ -2752,7 +2797,9 @@ function mountSettings(ctx) {
   function render() {
     const banner = h(ui, 'div', 'ph-banner');
     const bl = h(ui, 'div', 'ph-banner__left');
-    bl.append(h(ui, 'span', 'ph-banner__icon', '✓'));
+    const bannerIcon = h(ui, 'span', 'ph-banner__icon');
+    bannerIcon.append(icon(ui, 'check'));
+    bl.append(bannerIcon);
     const bt = h(ui, 'div', 'ph-banner__text');
     bt.append(h(ui, 'span', 'ph-banner__title', t.securityOn), h(ui, 'span', 'ph-banner__desc', t.securityDesc));
     bl.append(bt);
@@ -2766,7 +2813,9 @@ function mountSettings(ctx) {
     panel.append(dataSection());
 
     const foot = h(ui, 'div', 'ph-panelfoot');
-    foot.append(h(ui, 'span', 'ph-panelfoot__left', `⌂ ${t.footerLock}`), h(ui, 'span', 'ph-panelfoot__right ph-mono', t.configPath));
+    const footL = h(ui, 'span', 'ph-panelfoot__left');
+    footL.append(icon(ui, 'lock'), h(ui, 'span', null, t.footerLock));
+    foot.append(footL, h(ui, 'span', 'ph-panelfoot__right ph-mono', t.configPath));
     panel.append(foot);
   }
 
