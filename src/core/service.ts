@@ -45,7 +45,9 @@ import {
   handoffBody,
   insertUnderSection,
   replaceAutoBlock,
+  replaceTopAutoBlock,
   scaffoldFiles,
+  thinkingFocus,
   thinkingMd,
   todoBody,
 } from './scaffold.ts';
@@ -366,7 +368,7 @@ export class ProjectHubService {
     expectedRevision?: number,
   ): Promise<Project> {
     if (patch.status === 'archived' && actor !== 'human') throw new Error('归档项目只能由人类在面板操作');
-    return this.store.update(
+    const next = await this.store.update(
       id,
       expectedRevision,
       (project) => {
@@ -380,6 +382,8 @@ export class ProjectHubService {
       },
       { actor, action: 'project.update' },
     );
+    await this.autoSync(next);
+    return next;
   }
 
   // -------------------------------------------------------------------------
@@ -409,31 +413,52 @@ export class ProjectHubService {
     return { created, skipped };
   }
 
-  /** 用当前项目状态重写 TODO.md 与 HANDOFF.md 的自动区块;手写区原样保留。 */
+  /** 用当前项目状态重写自动区块;手写区原样保留。 */
   async syncProjectDocs(id: string, actor: Actor): Promise<{ updated: string[] }> {
     this.rateLimit();
     const project = await this.store.get(id);
-    const sandbox = this.sandbox();
-    const now = this.now();
-    const targets: Array<[string, string, string]> = [
-      ['TODO.md', `# TODO.md · ${project.name}\n\n${autoBlock(todoBody(project))}\n\n## 手写区\n\n`, todoBody(project)],
-      ['HANDOFF.md', `# HANDOFF.md · ${project.name}\n\n${autoBlock(handoffBody(project, now))}\n\n## 交接备注\n\n`, handoffBody(project, now)],
-    ];
-    const updated: string[] = [];
-    for (const [file, initial, body] of targets) {
-      let text = initial;
-      try {
-        text = replaceAutoBlock((await sandbox.readText(project.rootDir, file, { maxChars: 10_000_000 })).text, body);
-        const abs = (await sandbox.resolveForRead(project.rootDir, file)).absolute;
-        await this.store.backup(project.id, abs);
-      } catch (error) {
-        if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
-      }
-      await sandbox.writeText(project.rootDir, file, text, { overwrite: true, createParents: true });
-      updated.push(file);
-    }
+    const updated = await this.syncDocs(project, { create: true, backup: true });
     await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: updated.join(','), result: 'ok' });
     return { updated };
+  }
+
+  /** 变更后自动同步(由 autoSyncDocs 控制);失败只记日志,不影响主操作。 */
+  private async autoSync(project: Project): Promise<void> {
+    if (!this.cfg().autoSyncDocs) return;
+    try {
+      await this.syncDocs(project, { create: false, backup: false });
+    } catch (error) {
+      this.log.warn(`自动同步项目文档失败:${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async syncDocs(project: Project, opts: { create: boolean; backup: boolean }): Promise<string[]> {
+    const sandbox = this.sandbox();
+    const now = this.now();
+    const targets: Array<[string, string, string, boolean]> = [
+      ['TODO.md', `# TODO.md · ${project.name}\n\n${autoBlock(todoBody(project))}\n\n## 手写区\n\n`, todoBody(project), false],
+      ['HANDOFF.md', `# HANDOFF.md · ${project.name}\n\n${autoBlock(handoffBody(project, now))}\n\n## 交接备注\n\n`, handoffBody(project, now), false],
+      ['THINKING.md', thinkingMd(project), thinkingFocus(project), true],
+    ];
+    const updated: string[] = [];
+    for (const [file, initial, body, top] of targets) {
+      let text: string;
+      try {
+        text = (await sandbox.readText(project.rootDir, file, { maxChars: 10_000_000 })).text;
+        if (opts.backup) {
+          const abs = (await sandbox.resolveForRead(project.rootDir, file)).absolute;
+          await this.store.backup(project.id, abs);
+        }
+      } catch (error) {
+        if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+        if (!opts.create) continue;
+        text = initial;
+      }
+      const next = top ? replaceTopAutoBlock(text, body) : replaceAutoBlock(text, body);
+      await sandbox.writeText(project.rootDir, file, next, { overwrite: true, createParents: true });
+      updated.push(file);
+    }
+    return updated;
   }
 
   /** 往 THINKING.md 追加一条思考日记(文件不存在就初始化)。 */
@@ -497,7 +522,7 @@ export class ProjectHubService {
   // -------------------------------------------------------------------------
 
   async addStep(id: string, input: { title: unknown; order?: unknown }, actor: Actor): Promise<Project> {
-    return this.store.update(
+    const next = await this.store.update(
       id,
       undefined,
       (project) => {
@@ -514,10 +539,12 @@ export class ProjectHubService {
       },
       { actor, action: 'step.add' },
     );
+    await this.autoSync(next);
+    return next;
   }
 
   async updateStep(id: string, stepId: string, patch: { title?: unknown; status?: unknown; order?: unknown }, actor: Actor): Promise<Project> {
-    return this.store.update(
+    const next = await this.store.update(
       id,
       undefined,
       (project) => {
@@ -533,6 +560,8 @@ export class ProjectHubService {
       },
       { actor, action: 'step.update' },
     );
+    await this.autoSync(next);
+    return next;
   }
 
   // -------------------------------------------------------------------------
@@ -540,7 +569,7 @@ export class ProjectHubService {
   // -------------------------------------------------------------------------
 
   async addTodo(id: string, input: { title: unknown; detail?: unknown; stepId?: unknown; priority?: unknown }, actor: Actor): Promise<Project> {
-    return this.store.update(
+    const next = await this.store.update(
       id,
       undefined,
       (project) => {
@@ -562,6 +591,8 @@ export class ProjectHubService {
       },
       { actor, action: 'todo.add' },
     );
+    await this.autoSync(next);
+    return next;
   }
 
   async updateTodo(
@@ -571,7 +602,7 @@ export class ProjectHubService {
     actor: Actor,
   ): Promise<Project> {
     if (patch.status === 'done') throw new Error('完成任务请用 proj_todo_done(会记录完成时间)');
-    return this.store.update(
+    const next = await this.store.update(
       id,
       undefined,
       (project) => {
@@ -596,10 +627,12 @@ export class ProjectHubService {
       },
       { actor, action: 'todo.update' },
     );
+    await this.autoSync(next);
+    return next;
   }
 
   async completeTodo(id: string, todoId: string, note: string | undefined, actor: Actor): Promise<Project> {
-    return this.store.update(
+    const next = await this.store.update(
       id,
       undefined,
       (project) => {
@@ -615,6 +648,8 @@ export class ProjectHubService {
       },
       { actor, action: 'todo.done' },
     );
+    await this.autoSync(next);
+    return next;
   }
 
   // -------------------------------------------------------------------------

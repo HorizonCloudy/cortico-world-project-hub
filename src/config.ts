@@ -31,8 +31,10 @@ export interface HarnessEntryConfig {
  */
 export interface ProjectHubConfigSection {
   enabled: boolean;
-  /** 新建项目时在主文件夹生成脚手架文档(AGENTS/CLAUDE/TODO/HANDOFF/THINKING/COOPANION)。 */
+  /** 新建项目时在主文件夹生成脚手架文档(AGENTS/CLAUDE/TODO/HANDOFF/THINKING/COOPANION/EVOLUTION)。 */
   scaffoldOnCreate: boolean;
+  /** 任务/步骤/项目变更后自动刷新 TODO.md、HANDOFF.md、THINKING.md 的自动区块。 */
+  autoSyncDocs: boolean;
   /** 人类纳管的根目录;AI 只能在这些目录之内读写。 */
   managedDirs: string[];
   /** 人类批准的外部 Harness 白名单。 */
@@ -62,6 +64,7 @@ export interface ProjectHubConfigSection {
 export const PROJECT_HUB_DEFAULTS: ProjectHubConfigSection = {
   enabled: false,
   scaffoldOnCreate: true,
+  autoSyncDocs: true,
   managedDirs: [],
   harnesses: [],
   docWatchEnabled: true,
@@ -97,7 +100,13 @@ export const PROJECT_HUB_CONFIG_GROUP: ConfigGroup = {
       'worlds.project-hub.scaffoldOnCreate': {
         type: 'boolean',
         title: '新建项目时生成文档脚手架',
-        description: '在主文件夹初始化 AGENTS.md、CLAUDE.md、TODO.md、HANDOFF.md、THINKING.md、COOPANION.md;已存在的文件不覆盖。',
+        description: '在主文件夹初始化 AGENTS.md、CLAUDE.md、TODO.md、HANDOFF.md、THINKING.md、COOPANION.md、EVOLUTION.md;已存在的文件不覆盖。',
+        'x-hot': true,
+      },
+      'worlds.project-hub.autoSyncDocs': {
+        type: 'boolean',
+        title: '变更后自动同步文档',
+        description: '任务、步骤或项目属性变化后,自动刷新 TODO.md、HANDOFF.md、THINKING.md 的自动区块(手写区不动)。',
         'x-hot': true,
       },
       'worlds.project-hub.docWatchEnabled': {
