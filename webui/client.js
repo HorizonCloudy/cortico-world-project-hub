@@ -2080,6 +2080,8 @@ function mountProject(ctx) {
   }
 
   function render() {
+    // 每次重绘先清空:只追加不清空会让界面在每次操作后叠一整套。
+    panel.replaceChildren();
     if (!list.length) {
       const wrap = h(ui, 'div', 'ph-emptybox ph-emptybox--standalone');
       wrap.append(h(ui, 'div', 'ph-emptybox__title', L('还没有项目', 'No projects yet')), h(ui, 'div', 'ph-emptybox__body', L('先在「总览」页签新建或加入一个项目。', 'Create or join a project from the Overview tab first.')));
@@ -2387,6 +2389,7 @@ function mountDelegate(ctx) {
   }
 
   function render() {
+    panel.replaceChildren();
     const pendingCount = state.pending.length;
     const top = h(ui, 'div', 'ph-topbar ph-topbar--delegate');
     const left = h(ui, 'div', 'ph-sync');
@@ -2795,6 +2798,7 @@ function mountSettings(ctx) {
   }
 
   function render() {
+    panel.replaceChildren();
     const banner = h(ui, 'div', 'ph-banner');
     const bl = h(ui, 'div', 'ph-banner__left');
     const bannerIcon = h(ui, 'span', 'ph-banner__icon');
