@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-project-hub",
-  "version": "0.0.1-Alpha2",
+  "version": "0.0.1-Alpha3",
   "type": "module",
   "description": "项目与提案中枢:项目、提案、想法、步骤、任务与项目空间文档纳管,带安全面板与可审批的 Agent Harness 委派。",
   "license": "MIT",

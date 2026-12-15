@@ -1,7 +1,12 @@
+## 0.0.1-Alpha3
+
+- 主文件夹文档新增 `EVOLUTION.md`(经验总结 / 进化属性 / skill 编写)。
+- 新工具 `proj_evolve`:追加经验、进化属性或 skill 编写记录。
+
 ## 0.0.1-Alpha2
 
-- 主文件夹文档脚手架:新建项目时生成 `AGENTS.md`、`CLAUDE.md`、`TODO.md`、`HANDOFF.md`、`THINKING.md`、`COOPANION.md`、`EVOLUTION.md`(经验总结 / 进化属性 / skill 编写)(已存在不覆盖)。
-- 新工具:`proj_scaffold`、`proj_sync_docs`、`proj_think`、`proj_note`、`proj_evolve`;配置项 `scaffoldOnCreate`。
+- 主文件夹文档脚手架:新建项目时生成 `AGENTS.md`、`CLAUDE.md`、`TODO.md`、`HANDOFF.md`、`THINKING.md`、`COOPANION.md`(已存在不覆盖)。
+- 新工具:`proj_scaffold`、`proj_sync_docs`、`proj_think`、`proj_note`;配置项 `scaffoldOnCreate`。
 - 恢复与失败可见:重启后中断的 Harness 运行会在挂载事件里报告;面板错误改为行内常驻错误条;
   项目面板加入备份/回收站入口;样式尊重 `prefers-reduced-motion`。
 - 面板修复:重绘前清空(不再追加整页)、加载中刷新改为排队重跑、重绘后保留滚动位置。
