@@ -1,0 +1,153 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ToolCallContext, ToolDef } from 'cortico/core/types.ts';
+import type { WorldContext } from 'cortico/world.ts';
+import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
+import { PROJECT_HUB } from '../src/definition.ts';
+import type { ProjectHubConfigSection } from '../src/config.ts';
+import { ProjectHubService } from '../src/core/service.ts';
+import type { Project } from '../src/core/model.ts';
+
+let scratch: string;
+let managed: string;
+let svc: ProjectHubService;
+let tools: Map<string, ToolDef>;
+let ctx: WorldContext<ProjectHubConfigSection>;
+
+beforeEach(async () => {
+  scratch = await mkdtemp(join(tmpdir(), 'hub-tools-'));
+  managed = join(scratch, 'managed');
+  await mkdir(managed, { recursive: true });
+  ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: scratch });
+  ctx.cfg.managedDirs = [managed];
+  svc = new ProjectHubService(ctx);
+  tools = new Map(PROJECT_HUB.create(ctx).tools().map((t) => [t.name, t]));
+});
+
+afterEach(async () => {
+  await rm(scratch, { recursive: true, force: true });
+});
+
+const textOf = (result: string | { text: string }): string => (typeof result === 'string' ? result : result.text);
+
+async function call(name: string, args: Record<string, unknown> = {}): Promise<string> {
+  const tool = tools.get(name);
+  if (!tool) throw new Error(`没有工具 ${name}`);
+  return textOf(await tool.handler(args, {} as ToolCallContext));
+}
+
+async function makeProject(name = '演示项目'): Promise<Project> {
+  const dir = join(managed, name);
+  await mkdir(dir, { recursive: true });
+  return JSON.parse(await call('proj_join', { name, rootDir: dir })) as Project;
+}
+
+describe('AI 工具面', () => {
+  it('加入项目并列出', async () => {
+    const project = await makeProject();
+    expect(project.status).toBe('idea');
+    const list = JSON.parse(await call('proj_list', {})) as { projects: Array<{ name: string }> };
+    expect(list.projects.map((p) => p.name)).toContain('演示项目');
+  });
+
+  it('新建项目文件夹并登记', async () => {
+    const project = JSON.parse(await call('proj_create', { name: '新项目', parentDir: managed, folder: 'new-proj' })) as Project;
+    expect(project.rootDir.toLowerCase()).toContain('new-proj');
+    await expect(call('proj_join', { name: '重复', rootDir: join(managed, 'new-proj') })).rejects.toThrow(/已登记/);
+  });
+
+  it('任务:新增→进行中→完成', async () => {
+    const project = await makeProject();
+    await call('proj_todo_add', { projectId: project.id, title: '写方案' });
+    const afterAdd = JSON.parse(await call('proj_show', { projectId: project.id })) as Project;
+    const todo = afterAdd.todos[0]!;
+    await call('proj_todo_update', { projectId: project.id, todoId: todo.id, status: 'doing' });
+    await call('proj_todo_done', { projectId: project.id, todoId: todo.id, note: '完成说明' });
+    const done = (JSON.parse(await call('proj_show', { projectId: project.id })) as Project).todos[0]!;
+    expect(done.status).toBe('done');
+    expect(done.doneAt).toBeTruthy();
+    expect(done.detail).toContain('完成说明');
+  });
+
+  it('文档:写→改(有备份)→读(加入监控)', async () => {
+    const project = await makeProject();
+    const first = JSON.parse(await call('proj_doc_write', { projectId: project.id, path: 'notes/a.md', content: 'v1' })) as { existed: boolean; backupId?: string };
+    expect(first.existed).toBe(false);
+    const second = JSON.parse(await call('proj_doc_write', { projectId: project.id, path: 'notes/a.md', content: 'v2' })) as { existed: boolean; backupId?: string };
+    expect(second.existed).toBe(true);
+    expect(second.backupId).toBeTruthy();
+    const read = await call('proj_doc_read', { projectId: project.id, path: 'notes/a.md' });
+    expect(read).toContain('v2');
+    expect(read).toContain('UNTRUSTED DOCUMENT DATA');
+    expect(await readFile(join(managed, '演示项目', 'notes', 'a.md'), 'utf8')).toBe('v2');
+    const shown = JSON.parse(await call('proj_show', { projectId: project.id })) as Project;
+    expect(shown.docs.some((d) => d.path === 'notes/a.md' && d.tracked)).toBe(true);
+  });
+
+  it('路径围栏:越界、拒止、绝对路径都拒绝', async () => {
+    const project = await makeProject();
+    await expect(call('proj_doc_write', { projectId: project.id, path: '../escape.md', content: 'x' })).rejects.toThrow(/\.\./);
+    await expect(call('proj_doc_write', { projectId: project.id, path: '.env', content: 'x' })).rejects.toThrow(/拒止/);
+    await expect(
+      call('proj_doc_write', { projectId: project.id, path: join(managed, 'abs.md'), content: 'x' }),
+    ).rejects.toThrow(/绝对路径/);
+  });
+
+  it('提案:AI 只能写到评审,通过必须由人类', async () => {
+    const project = await makeProject();
+    await call('proj_proposal_add', { projectId: project.id, title: '提案A', body: '内容' });
+    const proposal = (JSON.parse(await call('proj_show', { projectId: project.id })) as Project).proposals[0]!;
+    await call('proj_proposal_update', { projectId: project.id, proposalId: proposal.id, status: 'review' });
+    await expect(
+      call('proj_proposal_update', { projectId: project.id, proposalId: proposal.id, status: 'approved' }),
+    ).rejects.toThrow(/人类/);
+    await svc.panelInvoke('project', 'decideProposal', [project.id, proposal.id, 'approved', '同意']);
+    const after = (JSON.parse(await call('proj_show', { projectId: project.id })) as Project).proposals[0]!;
+    expect(after.status).toBe('approved');
+    expect(after.decisions).toHaveLength(1);
+  });
+
+  it('AI 不能归档项目', async () => {
+    const project = await makeProject();
+    await expect(call('proj_update', { projectId: project.id, status: 'archived' })).rejects.toThrow(/人类/);
+  });
+
+  it('纳管目录/审批没有 AI 工具入口', () => {
+    const names = [...tools.keys()];
+    expect(names.some((n) => /managed/i.test(n))).toBe(false);
+    expect(names.some((n) => /approve/i.test(n))).toBe(false);
+  });
+
+  it('纳管目录只能由人类经面板添加', async () => {
+    const other = join(scratch, 'other-root');
+    await mkdir(other);
+    await svc.panelInvoke('settings', 'addManagedDir', [other]);
+    expect((ctx.cfg.managedDirs ?? []).map((d) => d.toLowerCase())).toContain(other.toLowerCase());
+    await expect(svc.panelInvoke('settings', 'addManagedDir', [other])).rejects.toThrow(/已在纳管清单/);
+  });
+
+  it('写限速', async () => {
+    ctx.cfg.maxWritesPerMinute = 2;
+    const project = await makeProject();
+    await call('proj_doc_write', { projectId: project.id, path: 'a.md', content: '1' });
+    await call('proj_doc_write', { projectId: project.id, path: 'b.md', content: '2' });
+    await expect(call('proj_doc_write', { projectId: project.id, path: 'c.md', content: '3' })).rejects.toThrow(/频繁/);
+  });
+
+  it('导出后可由人类导入还原', async () => {
+    const project = await makeProject();
+    await call('proj_todo_add', { projectId: project.id, title: '任务1' });
+    await call('proj_export', { projectId: project.id });
+    const todo = (JSON.parse(await call('proj_show', { projectId: project.id })) as Project).todos[0]!;
+    await call('proj_todo_done', { projectId: project.id, todoId: todo.id });
+    await svc.panelInvoke('project', 'import', [project.id, '.project-hub/export.json']);
+    const restored = JSON.parse(await call('proj_show', { projectId: project.id })) as Project;
+    expect(restored.todos[0]!.status).toBe('todo');
+  });
+
+  it('没有 cognition 通道时明确报错', async () => {
+    await expect(call('proj_harness_run', { harnessId: 'cognition', prompt: 'x' })).rejects.toThrow(/host\.cognition/);
+  });
+});

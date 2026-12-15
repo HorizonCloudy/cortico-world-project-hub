@@ -1,0 +1,30 @@
+{
+  "schema": "coopanion-forge/contract-approval@1",
+  "task": "cortico-world-project-hub：项目与提案 world 扩展（工具+面板+配置+安全）",
+  "platform": "cortico@0.2.21",
+  "decision": "approved",
+  "verdict": "裁决：准奏。world 类型正确（kind 只有 world/provider/bot，本单 kind=world）；api=6 与 EXTENSION_API_VERSIONS 一致；WorldDefinition/World/WorldHost/ConfigGroup/WorldWebUiDecl/面板 ctx/host.cognition 能力面均有 [FACT] 出处；方案未要求宿主沙箱、未直连 Memory、未要求内建模型调用。附带 9 条降级点已并入 PLAN.md。",
+  "plan_file": "PLAN.md",
+  "plan_sha256": "c5dde884a53eb237c30fa3e2fad7ffb20c0f749bbce8865e8d4085fdba6bdc2a",
+  "scope": [
+    "package.json",
+    "describe.json",
+    "src/**",
+    "webui/**",
+    "tests/**",
+    "README.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CHANGELOG.md",
+    "assets/**",
+    "tsconfig.json",
+    "vitest.config.ts",
+    "pnpm-workspace.yaml"
+  ],
+  "verify_commands": [
+    "node --version"
+  ],
+  "issued_by": "coopanion-forge-contract",
+  "issued_at": "2026-12-14T00:00:00+08:00",
+  "expires_at": "2027-06-30T00:00:00+08:00"
+}

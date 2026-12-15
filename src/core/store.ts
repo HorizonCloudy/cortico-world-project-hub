@@ -1,0 +1,390 @@
+/**
+ * 项目数据的持久化层。
+ *
+ * - 每个项目一个 JSON:`<dataDir>/project-hub/projects/<id>.json`;
+ * - 每个项目一把 promise 锁,并发写串行化;临时文件 + rename 原子替换;
+ * - 每次写入 bump revision,支持 expectedRevision 乐观并发;
+ * - 追加式审计 `audit.jsonl`,启动时按保留天数清理;
+ * - 覆盖前备份、删除只进回收站,两者都有 manifest 可恢复。
+ */
+import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { newId, parseProject, summarize, type Project, type ProjectSummary } from './model.ts';
+
+export type AuditActor = 'ai' | 'human' | 'harness';
+
+export interface AuditEvent {
+  ts: string;
+  actor: AuditActor;
+  action: string;
+  projectId?: string;
+  detail?: string;
+  beforeHash?: string;
+  afterHash?: string;
+  result: 'ok' | 'denied' | 'error';
+}
+
+export interface TrashEntry {
+  id: string;
+  projectId: string;
+  originalPath: string;
+  trashedPath: string;
+  ts: string;
+  reason: string;
+}
+
+export interface BackupEntry {
+  id: string;
+  projectId: string;
+  originalPath: string;
+  backupPath: string;
+  ts: string;
+}
+
+export class StoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StoreError';
+  }
+}
+
+export class RevisionConflictError extends Error {
+  constructor(readonly current: number, readonly expected: number) {
+    super(`版本冲突:期望 revision ${expected},当前是 ${current}。请重新读取项目后再改。`);
+    this.name = 'RevisionConflictError';
+  }
+}
+
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function safeId(id: string): string {
+  if (typeof id !== 'string' || !ID.test(id)) throw new StoreError(`非法 id:${String(id).slice(0, 40)}`);
+  return id;
+}
+
+function shortHash(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  await fs.writeFile(tmp, JSON.stringify(value, null, 2), 'utf8');
+  try {
+    await fs.rename(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+export class ProjectStore {
+  readonly root: string;
+  readonly projectsDir: string;
+  readonly backupsDir: string;
+  readonly trashDir: string;
+  readonly auditFile: string;
+  private readonly backupManifest: string;
+  private readonly trashManifest: string;
+  private readonly clock: () => Date;
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  constructor(opts: { dataDir: string; clock?: () => Date }) {
+    this.root = path.join(opts.dataDir, 'project-hub');
+    this.projectsDir = path.join(this.root, 'projects');
+    this.backupsDir = path.join(this.root, 'backups');
+    this.trashDir = path.join(this.root, 'trash');
+    this.auditFile = path.join(this.root, 'audit.jsonl');
+    this.backupManifest = path.join(this.backupsDir, 'manifest.json');
+    this.trashManifest = path.join(this.trashDir, 'manifest.json');
+    this.clock = opts.clock ?? (() => new Date());
+  }
+
+  now(): string {
+    return this.clock().toISOString();
+  }
+
+  async ensure(): Promise<void> {
+    await fs.mkdir(this.projectsDir, { recursive: true });
+    await fs.mkdir(this.backupsDir, { recursive: true });
+    await fs.mkdir(this.trashDir, { recursive: true });
+  }
+
+  private file(id: string): string {
+    return path.join(this.projectsDir, `${safeId(id)}.json`);
+  }
+
+  private async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    this.locks.set(key, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.locks.get(key) === tail) this.locks.delete(key);
+    }
+  }
+
+  async list(): Promise<ProjectSummary[]> {
+    let names: string[];
+    try {
+      names = await fs.readdir(this.projectsDir);
+    } catch {
+      return [];
+    }
+    const out: ProjectSummary[] = [];
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      const project = await this.readFile(path.join(this.projectsDir, name));
+      out.push(summarize(project));
+    }
+    return out.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+  }
+
+  private async readFile(file: string): Promise<Project> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(file, 'utf8');
+    } catch {
+      throw new StoreError(`项目文件不存在:${path.basename(file)}`);
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new StoreError(`项目文件不是合法 JSON:${path.basename(file)}`);
+    }
+    return parseProject(data);
+  }
+
+  async get(id: string): Promise<Project> {
+    return this.readFile(this.file(id));
+  }
+
+  async exists(id: string): Promise<boolean> {
+    try {
+      await fs.stat(this.file(id));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async create(project: Project): Promise<Project> {
+    await this.ensure();
+    const parsed = parseProject(project);
+    return this.withLock(parsed.id, async () => {
+      if (await this.exists(parsed.id)) throw new StoreError(`项目已存在:${parsed.id}`);
+      await writeJsonAtomic(this.file(parsed.id), parsed);
+      return parsed;
+    });
+  }
+
+  /**
+   * 原子更新:锁内读取 → 校验 revision → 改动 → 重新校验 → 落盘 → 审计。
+   * meta.audit=false 只用于系统维护性写入(如文档哈希),不进审计。
+   */
+  async update(
+    id: string,
+    expectedRevision: number | undefined,
+    mutate: (project: Project) => void,
+    meta: { actor: AuditActor; action: string; detail?: string; audit?: boolean },
+  ): Promise<Project> {
+    return this.withLock(id, async () => {
+      const project = await this.get(id);
+      if (expectedRevision !== undefined && expectedRevision !== project.revision) {
+        throw new RevisionConflictError(project.revision, expectedRevision);
+      }
+      const before = JSON.stringify(project);
+      try {
+        mutate(project);
+        project.revision += 1;
+        project.updatedAt = this.now();
+        const next = parseProject(project);
+        await writeJsonAtomic(this.file(id), next);
+        if (meta.audit !== false) {
+          await this.appendAudit({
+            ts: next.updatedAt,
+            actor: meta.actor,
+            action: meta.action,
+            projectId: id,
+            detail: meta.detail,
+            beforeHash: shortHash(before),
+            afterHash: shortHash(JSON.stringify(next)),
+            result: 'ok',
+          });
+        }
+        return next;
+      } catch (error) {
+        if (meta.audit !== false) {
+          await this.appendAudit({
+            ts: this.now(),
+            actor: meta.actor,
+            action: meta.action,
+            projectId: id,
+            detail: error instanceof Error ? error.message : String(error),
+            result: 'error',
+          }).catch(() => {});
+        }
+        throw error;
+      }
+    });
+  }
+
+  async appendAudit(event: AuditEvent): Promise<void> {
+    await fs.mkdir(this.root, { recursive: true });
+    await fs.appendFile(this.auditFile, `${JSON.stringify(event)}\n`, 'utf8');
+  }
+
+  /** 最近 limit 条,新的在前;坏行跳过。 */
+  async readAudit(limit = 50, projectId?: string): Promise<AuditEvent[]> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.auditFile, 'utf8');
+    } catch {
+      return [];
+    }
+    const out: AuditEvent[] = [];
+    const lines = raw.split('\n');
+    for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
+      const line = lines[i]!.trim();
+      if (!line) continue;
+      try {
+        const event = JSON.parse(line) as AuditEvent;
+        if (typeof event.ts !== 'string' || typeof event.action !== 'string') continue;
+        if (projectId && event.projectId !== projectId) continue;
+        out.push(event);
+      } catch {
+        // 坏行跳过。
+      }
+    }
+    return out;
+  }
+
+  /** 按保留天数重写审计文件;失败不影响使用。 */
+  async pruneAudit(days: number): Promise<void> {
+    if (!Number.isFinite(days) || days <= 0) return;
+    try {
+      const raw = await fs.readFile(this.auditFile, 'utf8');
+      const cutoff = this.clock().getTime() - days * 86400000;
+      const kept: string[] = [];
+      let dropped = 0;
+      for (const line of raw.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const event = JSON.parse(line) as AuditEvent;
+          const ts = Date.parse(String(event.ts));
+          if (Number.isNaN(ts) || ts >= cutoff) kept.push(line);
+          else dropped += 1;
+        } catch {
+          kept.push(line);
+        }
+      }
+      if (dropped > 0) {
+        const pruned = `${this.auditFile}.pruned`;
+        await fs.writeFile(pruned, kept.length ? `${kept.join('\n')}\n` : '', 'utf8');
+        await fs.rename(pruned, this.auditFile);
+      }
+    } catch {
+      // 审计清理是尽力而为。
+    }
+  }
+
+  private async readManifest<T>(file: string): Promise<T[]> {
+    try {
+      const data: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (!Array.isArray(data)) return [];
+      return data.filter((x): x is T => !!x && typeof x === 'object');
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeManifest<T>(file: string, list: T[]): Promise<void> {
+    await writeJsonAtomic(file, list);
+  }
+
+  async backup(projectId: string, absPath: string): Promise<BackupEntry> {
+    const st = await fs.stat(absPath);
+    if (!st.isFile()) throw new StoreError('只能备份普通文件');
+    const id = newId('b');
+    const ts = this.now();
+    const destDir = path.join(this.backupsDir, safeId(projectId));
+    await fs.mkdir(destDir, { recursive: true });
+    const dest = path.join(destDir, `${id}-${path.basename(absPath)}`);
+    await fs.copyFile(absPath, dest);
+    const entry: BackupEntry = { id, projectId, originalPath: absPath, backupPath: dest, ts };
+    const manifest = await this.readManifest<BackupEntry>(this.backupManifest);
+    manifest.push(entry);
+    await this.writeManifest(this.backupManifest, manifest);
+    return entry;
+  }
+
+  async listBackups(): Promise<BackupEntry[]> {
+    return this.readManifest<BackupEntry>(this.backupManifest);
+  }
+
+  /** 恢复备份:原位置若已有文件,先把它移进回收站,再把备份复制回去。 */
+  async restoreBackup(id: string): Promise<{ restoredTo: string; replacedTo?: string }> {
+    const manifest = await this.readManifest<BackupEntry>(this.backupManifest);
+    const entry = manifest.find((e) => e.id === id);
+    if (!entry) throw new StoreError(`备份不存在:${id}`);
+    await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
+    let replacedTo: string | undefined;
+    try {
+      await fs.stat(entry.originalPath);
+      const trashed = await this.trash(entry.projectId, entry.originalPath, `restore-backup:${id}`);
+      replacedTo = trashed.trashedPath;
+    } catch {
+      // 原位置没有文件,直接恢复。
+    }
+    await fs.copyFile(entry.backupPath, entry.originalPath);
+    return { restoredTo: entry.originalPath, replacedTo };
+  }
+
+  async trash(projectId: string, absPath: string, reason: string): Promise<TrashEntry> {
+    const id = newId('t');
+    const ts = this.now();
+    const destDir = path.join(this.trashDir, safeId(projectId));
+    await fs.mkdir(destDir, { recursive: true });
+    const dest = path.join(destDir, `${id}-${path.basename(absPath)}`);
+    await fs.rename(absPath, dest);
+    const entry: TrashEntry = { id, projectId, originalPath: absPath, trashedPath: dest, ts, reason };
+    const manifest = await this.readManifest<TrashEntry>(this.trashManifest);
+    manifest.push(entry);
+    await this.writeManifest(this.trashManifest, manifest);
+    return entry;
+  }
+
+  async listTrash(): Promise<TrashEntry[]> {
+    return this.readManifest<TrashEntry>(this.trashManifest);
+  }
+
+  async restoreTrash(id: string): Promise<{ restoredTo: string }> {
+    const manifest = await this.readManifest<TrashEntry>(this.trashManifest);
+    const index = manifest.findIndex((e) => e.id === id);
+    if (index < 0) throw new StoreError(`回收站条目不存在:${id}`);
+    const entry = manifest[index]!;
+    try {
+      await fs.stat(entry.originalPath);
+      throw new StoreError(`原位置已有文件,先移开再恢复:${entry.originalPath}`);
+    } catch (error) {
+      if (error instanceof StoreError) throw error;
+    }
+    await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
+    await fs.rename(entry.trashedPath, entry.originalPath);
+    manifest.splice(index, 1);
+    await this.writeManifest(this.trashManifest, manifest);
+    return { restoredTo: entry.originalPath };
+  }
+
+  /** 永久清空回收站;返回清掉的条目数。 */
+  async purgeTrash(): Promise<number> {
+    const manifest = await this.readManifest<TrashEntry>(this.trashManifest);
+    for (const entry of manifest) await fs.rm(entry.trashedPath, { force: true }).catch(() => {});
+    await this.writeManifest(this.trashManifest, []);
+    return manifest.length;
+  }
+}

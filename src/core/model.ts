@@ -1,0 +1,342 @@
+/**
+ * 项目中枢的纯数据模型:实体类型、上限、校验与摘要。不碰文件系统。
+ *
+ * 所有从磁盘读回的 JSON 都经 parseProject 逐字段重建,不把原始对象直接交给调用方:
+ * 这样坏数据 fail-closed,也不会把 __proto__ 之类的键带进运行时对象。
+ */
+import { randomBytes } from 'node:crypto';
+
+export const PROJECT_STATUSES = ['idea', 'proposal', 'active', 'paused', 'done', 'archived'] as const;
+export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
+
+export const STEP_STATUSES = ['todo', 'doing', 'blocked', 'done'] as const;
+export type StepStatus = (typeof STEP_STATUSES)[number];
+
+export const TODO_STATUSES = ['todo', 'doing', 'blocked', 'review', 'done'] as const;
+export type TodoStatus = (typeof TODO_STATUSES)[number];
+
+export const PROPOSAL_STATUSES = ['draft', 'review', 'approved', 'rejected'] as const;
+export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
+
+export const PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const;
+export type Priority = (typeof PRIORITIES)[number];
+
+export const ACTORS = ['ai', 'human', 'harness'] as const;
+export type Actor = (typeof ACTORS)[number];
+
+/** 一份项目文件里各类条目的上限;超过就拒绝,不静默截断。 */
+export const LIMITS = {
+  name: 120,
+  summary: 2000,
+  title: 200,
+  body: 40000,
+  detail: 8000,
+  tag: 40,
+  tags: 20,
+  path: 400,
+  steps: 200,
+  todos: 2000,
+  proposals: 500,
+  docs: 500,
+  decisions: 100,
+} as const;
+
+export interface Step {
+  id: string;
+  title: string;
+  status: StepStatus;
+  order: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Todo {
+  id: string;
+  title: string;
+  detail?: string;
+  status: TodoStatus;
+  priority: Priority;
+  stepId?: string;
+  /** 这条任务是 AI 拆的、人类建的,还是 Harness 回报的。 */
+  source: Actor;
+  createdAt: string;
+  updatedAt: string;
+  doneAt?: string;
+}
+
+export interface Decision {
+  id: string;
+  at: string;
+  actor: 'human' | 'ai';
+  summary: string;
+  outcome: 'approved' | 'rejected' | 'noted';
+}
+
+export interface Proposal {
+  id: string;
+  title: string;
+  body: string;
+  status: ProposalStatus;
+  decisions: Decision[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 被纳管的项目空间文档;path 相对项目根。 */
+export interface DocRef {
+  path: string;
+  tracked: boolean;
+  lastHash?: string;
+  lastSeenAt?: string;
+  size?: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  summary: string;
+  status: ProjectStatus;
+  /** 项目空间根目录的绝对真实路径,必须落在某个纳管目录内。 */
+  rootDir: string;
+  tags: string[];
+  /** 乐观并发版本号:每次成功写入 +1。 */
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+  steps: Step[];
+  todos: Todo[];
+  proposals: Proposal[];
+  docs: DocRef[];
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  summary: string;
+  status: ProjectStatus;
+  rootDir: string;
+  tags: string[];
+  revision: number;
+  updatedAt: string;
+  counts: {
+    steps: number;
+    todos: number;
+    todosOpen: number;
+    todosDone: number;
+    proposals: number;
+    docs: number;
+  };
+}
+
+export class ModelError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ModelError';
+  }
+}
+
+/** 短随机 id,前缀区分实体。 */
+export function newId(prefix: string): string {
+  return `${prefix}_${randomBytes(4).toString('hex')}`;
+}
+
+export function isProjectStatus(v: unknown): v is ProjectStatus {
+  return typeof v === 'string' && (PROJECT_STATUSES as readonly string[]).includes(v);
+}
+export function isStepStatus(v: unknown): v is StepStatus {
+  return typeof v === 'string' && (STEP_STATUSES as readonly string[]).includes(v);
+}
+export function isTodoStatus(v: unknown): v is TodoStatus {
+  return typeof v === 'string' && (TODO_STATUSES as readonly string[]).includes(v);
+}
+export function isProposalStatus(v: unknown): v is ProposalStatus {
+  return typeof v === 'string' && (PROPOSAL_STATUSES as readonly string[]).includes(v);
+}
+export function isPriority(v: unknown): v is Priority {
+  return typeof v === 'string' && (PRIORITIES as readonly string[]).includes(v);
+}
+
+/** 单行或多行文本校验:必须是字符串、去掉首尾空白后非空、不超过上限。 */
+export function cleanText(value: unknown, max: number, field: string, opts?: { allowEmpty?: boolean }): string {
+  if (typeof value !== 'string') throw new ModelError(`${field} 必须是字符串`);
+  const text = value.trim();
+  if (!text && !opts?.allowEmpty) throw new ModelError(`${field} 不能为空`);
+  if ([...text].length > max) throw new ModelError(`${field} 超过 ${max} 字符上限`);
+  if (text.includes('\u0000')) throw new ModelError(`${field} 含 NUL 字符`);
+  return text;
+}
+
+export function cleanTags(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new ModelError('tags 必须是字符串数组');
+  if (value.length > LIMITS.tags) throw new ModelError(`tags 最多 ${LIMITS.tags} 个`);
+  return value.map((t) => cleanText(t, LIMITS.tag, 'tag'));
+}
+
+function obj(value: unknown, what: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ModelError(`项目文件损坏:${what} 不是对象`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function arr(value: unknown, what: string, max: number): unknown[] {
+  if (!Array.isArray(value)) throw new ModelError(`项目文件损坏:${what} 不是数组`);
+  if (value.length > max) throw new ModelError(`项目文件损坏:${what} 超过 ${max} 条`);
+  return value;
+}
+
+function text(value: unknown, what: string, max: number, opts?: { allowEmpty?: boolean }): string {
+  try {
+    return cleanText(value, max, what, opts);
+  } catch (error) {
+    throw new ModelError(`项目文件损坏:${(error as Error).message}`);
+  }
+}
+
+function optionalText(value: unknown, what: string, max: number): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  return text(value, what, max);
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], what: string): T {
+  if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) {
+    throw new ModelError(`项目文件损坏:${what} 取值非法(${String(value)})`);
+  }
+  return value as T;
+}
+
+function stamp(value: unknown, what: string): string {
+  if (typeof value !== 'string' || !value.trim() || Number.isNaN(Date.parse(value))) {
+    throw new ModelError(`项目文件损坏:${what} 不是合法时间戳`);
+  }
+  return value;
+}
+
+function parseStep(raw: unknown): Step {
+  const o = obj(raw, 'step');
+  return {
+    id: text(o.id, 'step.id', 64),
+    title: text(o.title, 'step.title', LIMITS.title),
+    status: oneOf(o.status, STEP_STATUSES, 'step.status'),
+    order: Number.isFinite(o.order) ? Number(o.order) : 0,
+    createdAt: stamp(o.createdAt, 'step.createdAt'),
+    updatedAt: stamp(o.updatedAt, 'step.updatedAt'),
+  };
+}
+
+function parseTodo(raw: unknown): Todo {
+  const o = obj(raw, 'todo');
+  const todo: Todo = {
+    id: text(o.id, 'todo.id', 64),
+    title: text(o.title, 'todo.title', LIMITS.title),
+    status: oneOf(o.status, TODO_STATUSES, 'todo.status'),
+    priority: oneOf(o.priority, PRIORITIES, 'todo.priority'),
+    source: oneOf(o.source, ACTORS, 'todo.source'),
+    createdAt: stamp(o.createdAt, 'todo.createdAt'),
+    updatedAt: stamp(o.updatedAt, 'todo.updatedAt'),
+  };
+  const detail = optionalText(o.detail, 'todo.detail', LIMITS.detail);
+  if (detail) todo.detail = detail;
+  const stepId = optionalText(o.stepId, 'todo.stepId', 64);
+  if (stepId) todo.stepId = stepId;
+  const doneAt = optionalText(o.doneAt, 'todo.doneAt', 64);
+  if (doneAt) todo.doneAt = doneAt;
+  return todo;
+}
+
+function parseDecision(raw: unknown): Decision {
+  const o = obj(raw, 'decision');
+  return {
+    id: text(o.id, 'decision.id', 64),
+    at: stamp(o.at, 'decision.at'),
+    actor: oneOf(o.actor, ['human', 'ai'] as const, 'decision.actor'),
+    summary: text(o.summary, 'decision.summary', LIMITS.detail),
+    outcome: oneOf(o.outcome, ['approved', 'rejected', 'noted'] as const, 'decision.outcome'),
+  };
+}
+
+function parseProposal(raw: unknown): Proposal {
+  const o = obj(raw, 'proposal');
+  return {
+    id: text(o.id, 'proposal.id', 64),
+    title: text(o.title, 'proposal.title', LIMITS.title),
+    body: text(o.body, 'proposal.body', LIMITS.body, { allowEmpty: true }),
+    status: oneOf(o.status, PROPOSAL_STATUSES, 'proposal.status'),
+    decisions: arr(o.decisions ?? [], 'proposal.decisions', LIMITS.decisions).map(parseDecision),
+    createdAt: stamp(o.createdAt, 'proposal.createdAt'),
+    updatedAt: stamp(o.updatedAt, 'proposal.updatedAt'),
+  };
+}
+
+function parseDoc(raw: unknown): DocRef {
+  const o = obj(raw, 'doc');
+  const doc: DocRef = {
+    path: text(o.path, 'doc.path', LIMITS.path),
+    tracked: o.tracked !== false,
+  };
+  const hash = optionalText(o.lastHash, 'doc.lastHash', 128);
+  if (hash) doc.lastHash = hash;
+  const seen = optionalText(o.lastSeenAt, 'doc.lastSeenAt', 64);
+  if (seen) doc.lastSeenAt = seen;
+  if (Number.isFinite(o.size)) doc.size = Number(o.size);
+  return doc;
+}
+
+/** 从磁盘 JSON 重建一个 Project;任何字段不合规都抛 ModelError。 */
+export function parseProject(raw: unknown): Project {
+  const o = obj(raw, 'project');
+  const project: Project = {
+    id: text(o.id, 'project.id', 64),
+    name: text(o.name, 'project.name', LIMITS.name),
+    summary: text(o.summary ?? '', 'project.summary', LIMITS.summary, { allowEmpty: true }),
+    status: oneOf(o.status, PROJECT_STATUSES, 'project.status'),
+    rootDir: text(o.rootDir, 'project.rootDir', 2048),
+    tags: cleanTags(o.tags ?? []),
+    revision: Number.isInteger(o.revision) && Number(o.revision) >= 1 ? Number(o.revision) : 1,
+    createdAt: stamp(o.createdAt, 'project.createdAt'),
+    updatedAt: stamp(o.updatedAt, 'project.updatedAt'),
+    steps: arr(o.steps ?? [], 'project.steps', LIMITS.steps).map(parseStep),
+    todos: arr(o.todos ?? [], 'project.todos', LIMITS.todos).map(parseTodo),
+    proposals: arr(o.proposals ?? [], 'project.proposals', LIMITS.proposals).map(parseProposal),
+    docs: arr(o.docs ?? [], 'project.docs', LIMITS.docs).map(parseDoc),
+  };
+  const ids = new Set<string>();
+  for (const item of [...project.steps, ...project.todos, ...project.proposals]) {
+    if (ids.has(item.id)) throw new ModelError(`项目文件损坏:实体 id 重复(${item.id})`);
+    ids.add(item.id);
+  }
+  for (const todo of project.todos) {
+    if (todo.stepId && !project.steps.some((s) => s.id === todo.stepId)) {
+      throw new ModelError(`项目文件损坏:任务 ${todo.id} 指向不存在的步骤 ${todo.stepId}`);
+    }
+  }
+  return project;
+}
+
+export function summarize(p: Project): ProjectSummary {
+  const todosDone = p.todos.filter((t) => t.status === 'done').length;
+  return {
+    id: p.id,
+    name: p.name,
+    summary: p.summary,
+    status: p.status,
+    rootDir: p.rootDir,
+    tags: p.tags,
+    revision: p.revision,
+    updatedAt: p.updatedAt,
+    counts: {
+      steps: p.steps.length,
+      todos: p.todos.length,
+      todosOpen: p.todos.length - todosDone,
+      todosDone,
+      proposals: p.proposals.length,
+      docs: p.docs.length,
+    },
+  };
+}
+
+/** 容量检查:满了就抛,不静默丢条目。 */
+export function assertCapacity(list: readonly unknown[], max: number, what: string): void {
+  if (list.length >= max) throw new ModelError(`${what}已达上限 ${max} 条,请先清理`);
+}

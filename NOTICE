@@ -1,0 +1,6 @@
+cortico-world-project-hub
+Copyright (c) 2026 HorizonCloudy
+
+本包的脚手架结构派生自 Cortico 官方扩展模板(Pal-AI-Lab/Cortico,MIT,
+Copyright (c) 2026 Phantivia),并遵循 Cortico world 扩展契约(api 6)。
+派生部分保留原 MIT 授权条款,不另行附加限制。

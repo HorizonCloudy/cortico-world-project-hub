@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Project } from '../src/core/model.ts';
+import { ProjectStore, RevisionConflictError } from '../src/core/store.ts';
+
+let dataDir: string;
+let store: ProjectStore;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'hub-store-'));
+  store = new ProjectStore({ dataDir });
+  await store.ensure();
+});
+
+afterEach(async () => {
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+function sample(overrides: Partial<Project> = {}): Project {
+  const now = '2026-01-01T00:00:00.000Z';
+  return {
+    id: 'p_1234abcd',
+    name: 'Demo',
+    summary: '',
+    status: 'idea',
+    rootDir: 'C:/tmp/demo',
+    tags: [],
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+    steps: [],
+    todos: [],
+    proposals: [],
+    docs: [],
+    ...overrides,
+  };
+}
+
+describe('ProjectStore', () => {
+  it('创建、读取、列出', async () => {
+    await store.create(sample());
+    expect((await store.get('p_1234abcd')).name).toBe('Demo');
+    expect((await store.list()).map((p) => p.id)).toEqual(['p_1234abcd']);
+  });
+
+  it('更新 bump revision 并持久化', async () => {
+    await store.create(sample());
+    const next = await store.update('p_1234abcd', 1, (p) => {
+      p.name = 'Renamed';
+    }, { actor: 'ai', action: 'project.update' });
+    expect(next.revision).toBe(2);
+    expect((await store.get('p_1234abcd')).name).toBe('Renamed');
+  });
+
+  it('revision 冲突时拒绝', async () => {
+    await store.create(sample());
+    await expect(store.update('p_1234abcd', 9, () => {}, { actor: 'ai', action: 'x' })).rejects.toBeInstanceOf(
+      RevisionConflictError,
+    );
+  });
+
+  it('并发更新被串行化,不丢写', async () => {
+    await store.create(sample());
+    await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        store.update(
+          'p_1234abcd',
+          undefined,
+          (p) => {
+            p.todos.push({
+              id: `t_${i}`,
+              title: `T${i}`,
+              status: 'todo',
+              priority: 'normal',
+              source: 'ai',
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            });
+          },
+          { actor: 'ai', action: 'todo.add' },
+        ),
+      ),
+    );
+    const project = await store.get('p_1234abcd');
+    expect(project.revision).toBe(11);
+    expect(project.todos).toHaveLength(10);
+  });
+
+  it('审计追加并可读,新的在前', async () => {
+    await store.appendAudit({ ts: '2026-01-01T00:00:00Z', actor: 'human', action: 'a', result: 'ok' });
+    await store.appendAudit({ ts: '2026-01-02T00:00:00Z', actor: 'ai', action: 'b', result: 'ok' });
+    expect((await store.readAudit(10)).map((e) => e.action)).toEqual(['b', 'a']);
+  });
+
+  it('备份→修改→恢复:原文件回到备份内容,当前版本进回收站', async () => {
+    const file = join(dataDir, 'doc.md');
+    await writeFile(file, 'v1');
+    const backup = await store.backup('p_1234abcd', file);
+    await writeFile(file, 'v2');
+    const result = await store.restoreBackup(backup.id);
+    expect(await readFile(file, 'utf8')).toBe('v1');
+    expect(result.replacedTo).toBeTruthy();
+    expect(await store.listTrash()).toHaveLength(1);
+  });
+
+  it('回收站:删除→恢复→清空', async () => {
+    const file = join(dataDir, 'x.md');
+    await writeFile(file, 'x');
+    const entry = await store.trash('p_1234abcd', file, 'test');
+    expect((await store.listTrash()).map((e) => e.id)).toContain(entry.id);
+    await store.restoreTrash(entry.id);
+    expect(await readFile(file, 'utf8')).toBe('x');
+    await writeFile(file, 'again');
+    await store.trash('p_1234abcd', file, 'test2');
+    expect(await store.purgeTrash()).toBe(1);
+    expect(await store.listTrash()).toEqual([]);
+  });
+
+  it('坏 JSON fail-closed', async () => {
+    await writeFile(join(dataDir, 'project-hub', 'projects', 'p_badbad00.json'), '{oops');
+    await expect(store.get('p_badbad00')).rejects.toThrow(/不是合法 JSON/);
+  });
+
+  it('审计按保留天数清理', async () => {
+    const clocked = new ProjectStore({ dataDir, clock: () => new Date('2026-06-01T00:00:00Z') });
+    await clocked.appendAudit({ ts: '2026-01-01T00:00:00Z', actor: 'ai', action: 'old', result: 'ok' });
+    await clocked.appendAudit({ ts: '2026-05-31T00:00:00Z', actor: 'ai', action: 'new', result: 'ok' });
+    await clocked.pruneAudit(30);
+    expect((await clocked.readAudit(10)).map((e) => e.action)).toEqual(['new']);
+  });
+});
