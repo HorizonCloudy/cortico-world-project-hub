@@ -857,6 +857,46 @@
       }
     },
     {
+      "name": "proj_evolve",
+      "description": "Append to EVOLUTION.md: a lesson (experience summary), an evolution trait, or a skill-authoring note.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "description": "Project id (see proj_list)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "lesson",
+              "trait",
+              "skill"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "kind",
+          "text"
+        ]
+      },
+      "tags": [
+        "act"
+      ],
+      "summary": {
+        "zh": "往 EVOLUTION.md 追加经验、进化属性或 skill 编写记录。",
+        "en": "Appends a lesson, trait or skill note to EVOLUTION.md."
+      }
+    },
+    {
       "name": "proj_harness_run",
       "description": "Delegate a task to an allowlisted harness (external CLI) or to the host cognition channel. External runs may need human approval first.",
       "parameters": {

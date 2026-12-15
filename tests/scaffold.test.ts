@@ -32,6 +32,7 @@ describe('项目脚手架模板', () => {
       'HANDOFF.md',
       'THINKING.md',
       'COOPANION.md',
+      'EVOLUTION.md',
     ]);
   });
 

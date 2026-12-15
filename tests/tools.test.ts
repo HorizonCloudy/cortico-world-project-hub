@@ -155,7 +155,7 @@ describe('AI 工具面', () => {
   it('创建项目自动生成脚手架,同步保留手写区,思考与联想可追加', async () => {
     const project = JSON.parse(await call('proj_create', { name: '脚手架项目', parentDir: managed, folder: 'scaffold-proj' })) as Project;
     const root = join(managed, 'scaffold-proj');
-    for (const file of ['AGENTS.md', 'CLAUDE.md', 'TODO.md', 'HANDOFF.md', 'THINKING.md', 'COOPANION.md']) {
+    for (const file of ['AGENTS.md', 'CLAUDE.md', 'TODO.md', 'HANDOFF.md', 'THINKING.md', 'COOPANION.md', 'EVOLUTION.md']) {
       expect(existsSync(join(root, file)), file).toBe(true);
     }
     await writeFile(join(root, 'TODO.md'), `${await readFile(join(root, 'TODO.md'), 'utf8')}\n手写备注\n`);
@@ -169,5 +169,9 @@ describe('AI 工具面', () => {
     await call('proj_note', { projectId: project.id, kind: 'user', text: '用户写的内容' });
     const coop = await readFile(join(root, 'COOPANION.md'), 'utf8');
     expect(coop.indexOf('用户写的内容')).toBeLessThan(coop.indexOf('## Coopanion 联想'));
+    await call('proj_evolve', { projectId: project.id, kind: 'lesson', title: '教训一', text: '先写测试再改。' });
+    const evolution = await readFile(join(root, 'EVOLUTION.md'), 'utf8');
+    expect(evolution).toContain('教训一');
+    expect(evolution.indexOf('先写测试再改。')).toBeLessThan(evolution.indexOf('## 进化属性'));
   });
 });

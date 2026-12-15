@@ -41,6 +41,7 @@ import { Sandbox, SandboxError, isPathInside, normalizePath } from './sandbox.ts
 import {
   autoBlock,
   coopanionMd,
+  evolutionMd,
   handoffBody,
   insertUnderSection,
   replaceAutoBlock,
@@ -455,6 +456,23 @@ export class ProjectHubService {
     const entry = `- ${this.now().slice(0, 16).replace('T', ' ')} · ${kind === 'user' ? '用户' : '联想'}:${text}`;
     const heading = kind === 'user' ? '## 用户记录' : '## Coopanion 联想';
     return this.appendDoc(project, 'COOPANION.md', coopanionMd(project), (current) => insertUnderSection(current, heading, entry));
+  }
+
+  /** 往 EVOLUTION.md 追加:经验总结(lesson)、进化属性(trait)或 skill 编写(skill)。 */
+  async appendEvolution(id: string, input: { kind: unknown; text: unknown; title?: unknown }, actor: Actor): Promise<{ path: string; bytes: number }> {
+    this.rateLimit();
+    const project = await this.store.get(id);
+    const kind = input.kind === 'lesson' || input.kind === 'trait' || input.kind === 'skill' ? input.kind : null;
+    if (!kind) throw new Error('kind 只能是 lesson、trait 或 skill');
+    const text = cleanText(input.text, LIMITS.body, '内容');
+    const title = input.title === undefined ? '' : cleanText(input.title, LIMITS.title, '标题', { allowEmpty: true });
+    const stamp = this.now().slice(0, 16).replace('T', ' ');
+    const entry =
+      kind === 'lesson'
+        ? `### ${this.now()}${title ? ` · ${title}` : ''}\n\n${text}\n`
+        : `- ${stamp}${title ? ` · ${title}` : ''}:${text}`;
+    const heading = kind === 'lesson' ? '## 经验总结' : kind === 'trait' ? '## 进化属性' : '## Skill 编写';
+    return this.appendDoc(project, 'EVOLUTION.md', evolutionMd(project), (current) => insertUnderSection(current, heading, entry));
   }
 
   private async appendDoc(

@@ -140,6 +140,44 @@ export function coopanionMd(project: Project): string {
   ].join('\n');
 }
 
+export function evolutionMd(project: Project): string {
+  return [
+    `# EVOLUTION.md · ${project.name}`,
+    '',
+    '> 经验、进化属性与技能沉淀。只追加;由项目中枢维护。',
+    '',
+    '## 经验总结',
+    '',
+    '> 每条:背景 → 做法 → 结果 → 可复用结论。失败的经验同样要写。',
+    '',
+    '## 进化属性',
+    '',
+    '> 当前状态表;每次更新整行替换,并在经验总结里留下依据。',
+    '',
+    '| 属性 | 值 | 依据 |',
+    '|---|---|---|',
+    '| generation | 1 | 初始化 |',
+    '| capabilities | (待填) | |',
+    '| boundaries | (待填) | |',
+    '| preferences | (待填) | |',
+    '| blind-spots | (待填) | |',
+    '',
+    '## Skill 编写',
+    '',
+    '> 一个做法重复三次以上,再考虑沉淀成 skill。',
+    '',
+    '- 何时沉淀:同类任务重复出现、步骤稳定、有可验证的成功判据。',
+    '- 结构:SKILL.md(触发条件 + 流程)+ references(按需加载的细节)+ scripts(确定性的活)。',
+    '- 写法:',
+    '  1. 先写 name 与 description(何时用、何时不用),再写正文。',
+    '  2. 只写能改变判断的信息;删通用建议、重复叮嘱与臆测的边界情况。',
+    '  3. 细节放 references,SKILL.md 保持短。',
+    '  4. 脚本只做确定性的事;危险动作留给人类确认。',
+    '- 入库前审计:来源、许可、脚本行为、注入面;通过后再挂接。',
+    '',
+  ].join('\n');
+}
+
 /** 首次脚手架要写的全部文件(按存在则跳过的语义)。 */
 export function scaffoldFiles(project: Project, now: string): ScaffoldFile[] {
   return [
@@ -149,6 +187,7 @@ export function scaffoldFiles(project: Project, now: string): ScaffoldFile[] {
     { path: 'HANDOFF.md', content: `# HANDOFF.md · ${project.name}\n\n${autoBlock(handoffBody(project, now))}\n\n## 交接备注\n\n` },
     { path: 'THINKING.md', content: thinkingMd(project) },
     { path: 'COOPANION.md', content: coopanionMd(project) },
+    { path: 'EVOLUTION.md', content: evolutionMd(project) },
   ];
 }
 

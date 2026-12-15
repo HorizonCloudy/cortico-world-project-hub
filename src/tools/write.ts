@@ -115,5 +115,14 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
 
     proj_note: async (args) =>
       json(await svc.appendCoopNote(reqStr(args, 'projectId'), { kind: reqStr(args, 'kind'), text: reqStr(args, 'text') }, 'ai')),
+
+    proj_evolve: async (args) =>
+      json(
+        await svc.appendEvolution(
+          reqStr(args, 'projectId'),
+          { kind: reqStr(args, 'kind'), text: reqStr(args, 'text'), title: optStr(args, 'title') },
+          'ai',
+        ),
+      ),
   });
 }

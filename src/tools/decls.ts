@@ -268,6 +268,17 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     }, ['projectId', 'kind', 'text']),
   },
   {
+    name: 'proj_evolve',
+    description: 'Append to EVOLUTION.md: a lesson (experience summary), an evolution trait, or a skill-authoring note.',
+    tags: ['act'],
+    parameters: schema({
+      projectId,
+      kind: { type: 'string', enum: ['lesson', 'trait', 'skill'] },
+      text: { type: 'string' },
+      title: { type: 'string' },
+    }, ['projectId', 'kind', 'text']),
+  },
+  {
     name: 'proj_harness_run',
     description: 'Delegate a task to an allowlisted harness (external CLI) or to the host cognition channel. External runs may need human approval first.',
     tags: ['act'],
@@ -312,6 +323,7 @@ export const PROJ_TOOL_SUMMARIES: Readonly<Record<string, { zh: string; en: stri
   proj_sync_docs: { zh: '刷新 TODO/HANDOFF 自动区块,保留手写区。', en: 'Refreshes the TODO/HANDOFF auto blocks.' },
   proj_think: { zh: '往 THINKING.md 追加一条思考日记。', en: 'Appends a thought-journal entry.' },
   proj_note: { zh: '往 COOPANION.md 追加用户记录或联想。', en: 'Appends a user note or association.' },
+  proj_evolve: { zh: '往 EVOLUTION.md 追加经验、进化属性或 skill 编写记录。', en: 'Appends a lesson, trait or skill note to EVOLUTION.md.' },
   proj_harness_run: { zh: '把任务委派给 Harness 或认知通道。', en: 'Delegates a task to a harness or cognition channel.' },
   proj_harness_cancel: { zh: '取消待审批或运行中的委派。', en: 'Cancels a pending or running delegation.' },
 };
