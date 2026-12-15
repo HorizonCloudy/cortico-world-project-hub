@@ -2084,6 +2084,7 @@ function mountProject(ctx) {
 
   function render() {
     // 每次重绘先清空:只追加不清空会让界面在每次操作后叠一整套。
+    const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
     panel.replaceChildren();
     if (!list.length) {
       const wrap = h(ui, 'div', 'ph-emptybox ph-emptybox--standalone');
@@ -2145,6 +2146,8 @@ function mountProject(ctx) {
     foot.append(h(ui, 'span', 'ph-panelfoot__left', L('数据保存在本机；覆盖前自动备份。', 'Data stays on this machine and is backed up before overwrite.')));
     foot.append(h(ui, 'span', 'ph-panelfoot__right ph-mono', `${fmtClock(ctx, project.updatedAt)} · ${t.revised(project.revision)}`));
     panel.append(foot);
+    // 重绘重建了整块面板;把滚动位置放回去,操作后不会跳回顶部。
+    if (typeof window !== 'undefined') window.scrollTo(0, scrollY);
   }
 
   void loadList();
