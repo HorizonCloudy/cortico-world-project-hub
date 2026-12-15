@@ -483,11 +483,32 @@ function toast(ctx, text, tone) {
   }
 }
 
+/** 每个面板一根行内错误条:失败停在原地,直到被下一条错误替换或手动关闭。 */
+const panelErrors = new WeakMap();
+
+function showPanelError(ctx, text) {
+  let line = panelErrors.get(ctx);
+  if (!line) {
+    line = ctx.ui.h('div', 'ph-inline-error');
+    line.title = '点击关闭';
+    line.addEventListener('click', () => {
+      line.remove();
+      panelErrors.delete(ctx);
+    });
+    if (ctx.root.prepend) ctx.root.prepend(line);
+    else ctx.root.insertBefore(line, ctx.root.firstChild);
+    panelErrors.set(ctx, line);
+  }
+  line.textContent = String(text || '');
+}
+
 async function call(ctx, t, method, args) {
   try {
     return await ctx.invoke(method, args || []);
   } catch (error) {
-    toast(ctx, `${t.failed}: ${message(error)}`, 'bad');
+    const text = `${t.failed}: ${message(error)}`;
+    toast(ctx, text, 'bad');
+    showPanelError(ctx, text);
     return undefined;
   }
 }
@@ -2114,6 +2135,7 @@ function mountProject(ctx) {
       switcher,
       button(ctx, t.settingsBtn, 'ph-btn ph-btn--outline', openProjectSettings),
       iconButton(ctx, 'arrow-up-right', t.exportProject, 'ph-btn ph-btn--outline', exportProject),
+      button(ctx, t.backupModalTitle, 'ph-btn ph-btn--outline', () => openDataModal('backups')),
     );
     append(head, left, actions);
     panel.append(head);

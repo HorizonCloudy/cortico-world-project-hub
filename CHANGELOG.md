@@ -18,3 +18,5 @@
 - 测试:干装载、路径逃逸矩阵、存储并发、Harness 白名单/审批/超时/取消、文档监控、工具权限、面板产物。
 - 主文件夹文档脚手架:新建项目时生成 `AGENTS.md`、`CLAUDE.md`、`TODO.md`、`HANDOFF.md`、`THINKING.md`、`COOPANION.md`(已存在不覆盖)。
 - 新工具:`proj_scaffold`、`proj_sync_docs`、`proj_think`、`proj_note`;配置项 `scaffoldOnCreate`。
+- 恢复与失败可见:重启后中断的 Harness 运行会在挂载事件里报告;面板错误改为行内常驻错误条;
+  项目面板加入备份/回收站入口;样式尊重 `prefers-reduced-motion`。

@@ -154,9 +154,12 @@ export class ProjectHubService {
     await this.store.ensure();
     await this.store.pruneAudit(this.cfg().auditRetentionDays);
     await this.runs.load();
-    await this.runs.resumeInterrupted();
+    const interrupted = await this.runs.resumeInterrupted();
     this.docs.start();
-    await this.push('project-hub.mounted', '项目与提案中枢已挂载。可用工具:项目、提案、步骤、任务、文档与 Harness 委派。', {
+    const notice = interrupted
+      ? ` 注意:${interrupted} 个 Harness 运行因上次宿主重启而中断,已标记为 interrupted;可在「委派」面板查看并重新发起。`
+      : '';
+    await this.push('project-hub.mounted', `项目与提案中枢已挂载。可用工具:项目、提案、步骤、任务、文档与 Harness 委派。${notice}`, {
       trigger: 'flush',
       origin: 'internal',
       senderKey: this.ctx.id,

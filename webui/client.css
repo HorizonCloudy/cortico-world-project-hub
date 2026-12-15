@@ -1026,4 +1026,30 @@
 .ph-panelfoot__left { display: inline-flex; align-items: center; gap: 6px; }
 .ph-panelfoot__left .ph-ico { width: 11px; height: 11px; }
 
+/* 行内错误条:留在操作位置,点一下关闭。 */
+.ph-inline-error {
+  margin: 8px 0 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--ph-danger) 45%, var(--ph-line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ph-danger) 10%, var(--ph-sheet));
+  color: var(--ph-danger);
+  font: 12px/1.5 var(--ph-sans);
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: pointer;
+}
+
+/* 尊重系统的「减少动态效果」设置。 */
+@media (prefers-reduced-motion: reduce) {
+  .ph-panel *,
+  .ph-panel *::before,
+  .ph-panel *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 .ph-ico--play { -webkit-mask-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nYmxhY2snIHN0cm9rZT0nbm9uZSc+PHBhdGggZD0nTTggNWwxMSA3LTExIDd6Jy8+PC9zdmc+"); mask-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nYmxhY2snIHN0cm9rZT0nbm9uZSc+PHBhdGggZD0nTTggNWwxMSA3LTExIDd6Jy8+PC9zdmc+"); }
