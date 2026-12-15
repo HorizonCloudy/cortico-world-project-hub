@@ -1,3 +1,11 @@
+## 0.0.1-Alpha2
+
+- 主文件夹文档脚手架:新建项目时生成 `AGENTS.md`、`CLAUDE.md`、`TODO.md`、`HANDOFF.md`、`THINKING.md`、`COOPANION.md`(已存在不覆盖)。
+- 新工具:`proj_scaffold`、`proj_sync_docs`、`proj_think`、`proj_note`;配置项 `scaffoldOnCreate`。
+- 恢复与失败可见:重启后中断的 Harness 运行会在挂载事件里报告;面板错误改为行内常驻错误条;
+  项目面板加入备份/回收站入口;样式尊重 `prefers-reduced-motion`。
+- 面板修复:重绘前清空(不再追加整页)、加载中刷新改为排队重跑、重绘后保留滚动位置。
+
 ## 0.0.1-Alpha1
 
 首个 alpha 版本。
@@ -16,7 +24,3 @@
 - 面板快捷路由补齐:总览可直接添加纳管目录、审阅提案、完成/开始任务;设置面板补齐备份/回收站恢复与清空。
 - 配置组 `worlds.project-hub`:标量项可热改,危险项带警示,数组由面板编辑。
 - 测试:干装载、路径逃逸矩阵、存储并发、Harness 白名单/审批/超时/取消、文档监控、工具权限、面板产物。
-- 主文件夹文档脚手架:新建项目时生成 `AGENTS.md`、`CLAUDE.md`、`TODO.md`、`HANDOFF.md`、`THINKING.md`、`COOPANION.md`(已存在不覆盖)。
-- 新工具:`proj_scaffold`、`proj_sync_docs`、`proj_think`、`proj_note`;配置项 `scaffoldOnCreate`。
-- 恢复与失败可见:重启后中断的 Harness 运行会在挂载事件里报告;面板错误改为行内常驻错误条;
-  项目面板加入备份/回收站入口;样式尊重 `prefers-reduced-motion`。
