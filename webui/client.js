@@ -1594,6 +1594,7 @@ function mountProject(ctx) {
   let trash = [];
   let modal = null;
   let loading = false;
+  let loadAgain = false;
 
   const closeModal = () => {
     if (!modal) return;
@@ -1642,7 +1643,8 @@ function mountProject(ctx) {
   }
 
   async function loadProject() {
-    if (loading) return;
+    // 加载中又来了刷新请求:排队重跑,而不是丢掉(丢掉会让界面停在旧数据上)。
+    if (loading) { loadAgain = true; return; }
     if (!currentId) { await loadList(); return; }
     loading = true;
     try {
@@ -1650,6 +1652,7 @@ function mountProject(ctx) {
     } finally {
       loading = false;
     }
+    if (loadAgain) { loadAgain = false; await loadProject(); }
   }
 
   async function loadProjectInner() {
