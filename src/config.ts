@@ -33,8 +33,12 @@ export interface ProjectHubConfigSection {
   enabled: boolean;
   /** 新建项目时在主文件夹生成脚手架文档(AGENTS/CLAUDE/TODO/HANDOFF/THINKING/COOPANION/EVOLUTION)。 */
   scaffoldOnCreate: boolean;
-  /** 任务/步骤/项目变更后自动刷新 TODO.md、HANDOFF.md、THINKING.md 的自动区块。 */
+  /** 任务/步骤/项目变更后自动刷新 TODO.md、HANDOFF.md 的自动区块。 */
   autoSyncDocs: boolean;
+  /** 每轮对话结束后,由 host.cognition 按人设自动写一条反思到 THINKING.md。 */
+  autoThink: boolean;
+  /** 两次自动反思的最小间隔(秒)。 */
+  autoThinkMinIntervalSec: number;
   /** 人类纳管的根目录;AI 只能在这些目录之内读写。 */
   managedDirs: string[];
   /** 人类批准的外部 Harness 白名单。 */
@@ -65,6 +69,8 @@ export const PROJECT_HUB_DEFAULTS: ProjectHubConfigSection = {
   enabled: false,
   scaffoldOnCreate: true,
   autoSyncDocs: true,
+  autoThink: true,
+  autoThinkMinIntervalSec: 300,
   managedDirs: [],
   harnesses: [],
   docWatchEnabled: true,
@@ -106,7 +112,22 @@ export const PROJECT_HUB_CONFIG_GROUP: ConfigGroup = {
       'worlds.project-hub.autoSyncDocs': {
         type: 'boolean',
         title: '变更后自动同步文档',
-        description: '任务、步骤或项目属性变化后,自动刷新 TODO.md、HANDOFF.md、THINKING.md 的自动区块(手写区不动)。',
+        description: '任务、步骤或项目属性变化后,自动刷新 TODO.md、HANDOFF.md 的自动区块(手写区不动)。',
+        'x-hot': true,
+      },
+      'worlds.project-hub.autoThink': {
+        type: 'boolean',
+        title: '每轮结束自动反思',
+        description: '借助 host.cognition 按人设写一条想法到 THINKING.md;宿主没有该通道时不写。',
+        'x-hot': true,
+      },
+      'worlds.project-hub.autoThinkMinIntervalSec': {
+        type: 'integer',
+        title: '自动反思最小间隔',
+        description: '两次自动反思之间至少间隔多少秒,避免每轮都写。',
+        minimum: 30,
+        maximum: 86400,
+        'x-suffix': '秒',
         'x-hot': true,
       },
       'worlds.project-hub.docWatchEnabled': {

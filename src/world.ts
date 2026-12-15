@@ -104,4 +104,9 @@ export class ProjectHubWorld implements World {
   async stop(): Promise<void> {
     await this.svc.unmount();
   }
+
+  /** 主循环一轮结束:后台按人设反思,不阻塞本轮(失败由服务自己记日志)。 */
+  onTurnEnded(): void {
+    void this.svc.reflectOnTurn();
+  }
 }

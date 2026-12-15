@@ -3,6 +3,7 @@ import type { EventEnvelope, WorldHost, PushOptions } from 'cortico/core/types.t
 
 export class FakeHost implements WorldHost {
   events: EventEnvelope[] = [];
+  cognition?: WorldHost['cognition'];
   pushDeferred(): void {}
   store = {
     get: () => undefined,

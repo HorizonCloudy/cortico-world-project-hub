@@ -45,9 +45,7 @@ import {
   handoffBody,
   insertUnderSection,
   replaceAutoBlock,
-  replaceTopAutoBlock,
   scaffoldFiles,
-  thinkingFocus,
   thinkingMd,
   todoBody,
 } from './scaffold.ts';
@@ -114,6 +112,8 @@ export class ProjectHubService {
   private readonly docs: DocMonitor;
   private host?: WorldHost;
   private writeTimes: number[] = [];
+  private lastReflectAt = 0;
+  private reflecting = false;
 
   constructor(ctx: WorldContext<ProjectHubConfigSection>, log: ServiceLog = silentLog) {
     this.ctx = ctx;
@@ -435,13 +435,12 @@ export class ProjectHubService {
   private async syncDocs(project: Project, opts: { create: boolean; backup: boolean }): Promise<string[]> {
     const sandbox = this.sandbox();
     const now = this.now();
-    const targets: Array<[string, string, string, boolean]> = [
-      ['TODO.md', `# TODO.md · ${project.name}\n\n${autoBlock(todoBody(project))}\n\n## 手写区\n\n`, todoBody(project), false],
-      ['HANDOFF.md', `# HANDOFF.md · ${project.name}\n\n${autoBlock(handoffBody(project, now))}\n\n## 交接备注\n\n`, handoffBody(project, now), false],
-      ['THINKING.md', thinkingMd(project), thinkingFocus(project), true],
+    const targets: Array<[string, string, string]> = [
+      ['TODO.md', `# TODO.md · ${project.name}\n\n${autoBlock(todoBody(project))}\n\n## 手写区\n\n`, todoBody(project)],
+      ['HANDOFF.md', `# HANDOFF.md · ${project.name}\n\n${autoBlock(handoffBody(project, now))}\n\n## 交接备注\n\n`, handoffBody(project, now)],
     ];
     const updated: string[] = [];
-    for (const [file, initial, body, top] of targets) {
+    for (const [file, initial, body] of targets) {
       let text: string;
       try {
         text = (await sandbox.readText(project.rootDir, file, { maxChars: 10_000_000 })).text;
@@ -454,8 +453,7 @@ export class ProjectHubService {
         if (!opts.create) continue;
         text = initial;
       }
-      const next = top ? replaceTopAutoBlock(text, body) : replaceAutoBlock(text, body);
-      await sandbox.writeText(project.rootDir, file, next, { overwrite: true, createParents: true });
+      await sandbox.writeText(project.rootDir, file, replaceAutoBlock(text, body), { overwrite: true, createParents: true });
       updated.push(file);
     }
     return updated;
@@ -469,6 +467,64 @@ export class ProjectHubService {
     const title = input.title === undefined ? '' : cleanText(input.title, LIMITS.title, '标题', { allowEmpty: true });
     const entry = `## ${this.now()}${title ? ` · ${title}` : ''}\n\n${text}\n\n`;
     return this.appendDoc(project, 'THINKING.md', thinkingMd(project), (current) => `${current.replace(/\s*$/, '\n\n')}${entry}`);
+  }
+
+  /**
+   * 每轮结束时调用:按人设自动反思并写入 THINKING.md。
+   *
+   * 需要 host.cognition(Persona 提供的认知通道):由 Persona 决定上下文与预算,
+   * 所以写出来的是「那个人设自己的想法」,不是代码拼的模板。没有通道就不写。
+   */
+  async reflectOnTurn(): Promise<void> {
+    if (!this.cfg().autoThink || this.reflecting) return;
+    const host = this.host;
+    if (!host?.cognition) return;
+    const minMs = Math.max(30, Number(this.cfg().autoThinkMinIntervalSec) || 300) * 1000;
+    const now = Date.now();
+    if (now - this.lastReflectAt < minMs) return;
+    this.lastReflectAt = now;
+    this.reflecting = true;
+    try {
+      const project = await this.reflectionProject();
+      if (!project) return;
+      const result = await host.cognition.request({ brief: this.reflectionBrief(project) });
+      if (!('text' in result)) return;
+      const text = result.text.trim();
+      if (!text) return;
+      const entry = `## ${this.now()} · 自动反思\n\n${text}\n\n`;
+      await this.appendDoc(project, 'THINKING.md', thinkingMd(project), (current) => `${current.replace(/\s*$/, '\n\n')}${entry}`);
+      await this.store.appendAudit({ ts: this.now(), actor: 'ai', action: 'thinking.reflect', projectId: project.id, detail: 'host.cognition', result: 'ok' });
+    } catch (error) {
+      this.log.warn(`自动反思失败:${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.reflecting = false;
+    }
+  }
+
+  /** 反思最近有活动的、仍未结束的项目。 */
+  private async reflectionProject(): Promise<Project | undefined> {
+    for (const summary of await this.store.list()) {
+      if (summary.status === 'archived' || summary.status === 'done') continue;
+      return this.store.get(summary.id);
+    }
+    return undefined;
+  }
+
+  private reflectionBrief(project: Project): string {
+    const steps = [...project.steps].sort((a, b) => a.order - b.order);
+    const current = steps.find((s) => s.status === 'doing') ?? steps.find((s) => s.status !== 'done');
+    const open = project.todos.filter((t) => t.status !== 'done');
+    const blocked = project.todos.filter((t) => t.status === 'blocked');
+    const review = project.proposals.filter((p) => p.status === 'review');
+    return [
+      `你正以自己的人格参与项目「${project.name}」(摘要:${project.summary || '未填写'})。`,
+      `当前步骤:${current ? current.title : '没有'};未完成任务 ${open.length};阻塞 ${blocked.length};待评审提案 ${review.length}。`,
+      open[0] ? `下一个任务:${open[0].title}。` : '',
+      '请用第一人称写下你此刻真实的想法(1-3 句):担心什么、想先做什么、有什么判断或犹豫。',
+      '只输出想法本身,不要标题、列表或状态复述;不要编造已完成的事。',
+    ]
+      .filter(Boolean)
+      .join('\n');
   }
 
   /** 往 COOPANION.md 追加记录:kind=user(用户所写)或 association(Coopanion 联想)。 */

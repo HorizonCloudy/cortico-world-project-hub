@@ -65,31 +65,6 @@ export function replaceAutoBlock(text: string, body: string): string {
   return `${text.replace(/\s*$/, '')}\n\n${autoBlock(body)}\n`;
 }
 
-/** 同上,但没有区块时插在一级标题之后(适合 THINKING.md 这种正文只追加的文件)。 */
-export function replaceTopAutoBlock(text: string, body: string): string {
-  if (text.includes(AUTO_BEGIN) && text.includes(AUTO_END)) return replaceAutoBlock(text, body);
-  const firstBreak = text.indexOf('\n');
-  const head = firstBreak < 0 ? text : text.slice(0, firstBreak + 1);
-  const rest = firstBreak < 0 ? '' : text.slice(firstBreak + 1);
-  return `${head}\n${autoBlock(body)}\n${rest}`;
-}
-
-/** THINKING.md 顶部的「当前焦点」:由项目状态确定性生成,不是 AI 的想法。 */
-export function thinkingFocus(project: Project): string {
-  const steps = [...project.steps].sort((a, b) => a.order - b.order);
-  const current = steps.find((s) => s.status === 'doing') ?? steps.find((s) => s.status !== 'done');
-  const blocked = project.todos.filter((t) => t.status === 'blocked');
-  const review = project.proposals.filter((p) => p.status === 'review');
-  const nextTodo = project.todos.find((t) => t.status !== 'done');
-  return [
-    '> 当前焦点(自动生成,不是 AI 的想法):',
-    `> - 当前步骤:${current ? `${current.title}(${current.status})` : '(没有)'}`,
-    `> - 阻塞任务:${blocked.length}${blocked.length ? `(${blocked.slice(0, 3).map((t) => t.title).join('、')})` : ''}`,
-    `> - 待评审提案:${review.length}`,
-    `> - 下一个任务:${nextTodo ? nextTodo.title : '(没有)'}`,
-  ].join('\n');
-}
-
 export function todoBody(project: Project): string {
   const l = lines(project);
   return [
@@ -144,9 +119,8 @@ export function thinkingMd(project: Project): string {
   return [
     `# THINKING.md · ${project.name}`,
     '',
-    '> AI 的思考日记,只追加,不覆盖。每条由项目中枢的 proj_think 写入。',
-    '',
-    autoBlock(thinkingFocus(project)),
+    '> 以你扮演的人设的口吻,写下自己的想法、判断与犹豫(第一人称日记)。',
+    '> 只追加,不覆盖;由 proj_think 写入。项目状态不是这里的主题,那是 HANDOFF.md 的事。',
     '',
     '---',
     '',

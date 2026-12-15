@@ -2,7 +2,8 @@
 
 - 主文件夹文档新增 `EVOLUTION.md`(经验总结 / 进化属性 / skill 编写)。
 - 新工具 `proj_evolve`:追加经验、进化属性或 skill 编写记录。
-- `autoSyncDocs`(默认开):任务、步骤或项目属性变更后,自动刷新 `TODO.md`、`HANDOFF.md`、`THINKING.md` 的自动区块;手写区不动。
+- `autoSyncDocs`(默认开):任务、步骤或项目属性变更后,自动刷新 `TODO.md`、`HANDOFF.md` 的自动区块;手写区不动。`THINKING.md` 只由 AI 的 `proj_think` 写入,不做自动同步。
+- `autoThink`(默认开):每轮结束由 `host.cognition` 按人设写一条反思到 `THINKING.md`(宿主没有该通道就不写;最小间隔 `autoThinkMinIntervalSec`,默认 300 秒)。
 
 ## 0.0.1-Alpha2
 

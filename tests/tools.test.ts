@@ -175,11 +175,13 @@ describe('AI 工具面', () => {
     expect(evolution.indexOf('先写测试再改。')).toBeLessThan(evolution.indexOf('## 进化属性'));
   });
 
-  it('autoSyncDocs:任务变更后自动刷新 TODO/HANDOFF/THINKING,关掉即停', async () => {
+  it('autoSyncDocs:任务变更后自动刷新 TODO/HANDOFF,THINKING 保持人设日记,关掉即停', async () => {
     const project = JSON.parse(await call('proj_create', { name: '自动同步', parentDir: managed, folder: 'autosync' })) as Project;
+    const thinkingPath = join(managed, 'autosync', 'THINKING.md');
+    const thinkingBefore = await readFile(thinkingPath, 'utf8');
     await call('proj_todo_add', { projectId: project.id, title: '自动任务' });
     expect(await readFile(join(managed, 'autosync', 'TODO.md'), 'utf8')).toContain('自动任务');
-    expect(await readFile(join(managed, 'autosync', 'THINKING.md'), 'utf8')).toContain('下一个任务:自动任务');
+    expect(await readFile(thinkingPath, 'utf8')).toBe(thinkingBefore);
     ctx.cfg.autoSyncDocs = false;
     await call('proj_todo_add', { projectId: project.id, title: '不同步任务' });
     expect(await readFile(join(managed, 'autosync', 'TODO.md'), 'utf8')).not.toContain('不同步任务');
