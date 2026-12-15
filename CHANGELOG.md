@@ -1,6 +1,6 @@
-## 0.1.0
+## 0.0.1-Alpha1
 
-首个版本。
+首个 alpha 版本。
 
 - 项目中枢 World 扩展:`kind: world`、`api: 6`、`main: ./src/index.ts`。
 - 项目:新建(纳管目录下建文件夹)与加入已有目录;状态机;revision 乐观并发;每项目原子写与锁。
