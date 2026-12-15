@@ -23,6 +23,7 @@
     "displayName": "项目与提案",
     "describe": "describe.json",
     "webUiClient": "webui/client.js",
+    "webUiStyle": "webui/client.css",
     "icon": "assets/icon.svg",
     "tags": []
   },

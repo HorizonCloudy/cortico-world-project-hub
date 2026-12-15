@@ -922,6 +922,22 @@ export class ProjectHubService {
         return this.createProject(obj(0) as { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, 'human');
       case 'overview.join':
         return this.joinProject(obj(0) as { name: unknown; summary?: unknown; rootDir: unknown; tags?: unknown }, 'human');
+      case 'overview.addManagedDir':
+        return this.addManagedDir(str(0), 'human');
+      case 'overview.updateProposal':
+        return this.updateProposal(str(0), str(1), obj(2) as { title?: unknown; body?: unknown; status?: unknown }, 'human');
+      case 'overview.decideProposal':
+        return this.decideProposal(str(0), str(1), args[2] === 'rejected' ? 'rejected' : 'approved', str(3), 'human');
+      case 'overview.updateTodo':
+        return this.updateTodo(str(0), str(1), obj(2) as { title?: unknown; detail?: unknown; status?: unknown; priority?: unknown; stepId?: unknown }, 'human');
+      case 'overview.completeTodo':
+        return this.completeTodo(str(0), str(1), typeof args[2] === 'string' ? args[2] : undefined, 'human');
+      case 'overview.approve':
+        return this.approveHarness(str(0), 'human');
+      case 'overview.deny':
+        return this.denyHarness(str(0), 'human');
+      case 'overview.activity':
+        return this.activity(typeof args[0] === 'string' ? str(0) : undefined, typeof args[1] === 'number' ? args[1] : 20);
       // 项目
       case 'project.list':
         return this.listProjects();
@@ -967,7 +983,13 @@ export class ProjectHubService {
         return this.activity(str(0), typeof args[1] === 'number' ? args[1] : 50);
       // 委派
       case 'delegate.state':
-        return { harnesses: this.listHarnesses(), pending: this.pendingRuns(), runs: this.runs.recent(20) };
+        return {
+          harnesses: this.listHarnesses(),
+          pending: this.pendingRuns(),
+          runs: this.runs.recent(20),
+          projects: await this.store.list(),
+          requireApproval: this.cfg().harnessRequireApproval !== false,
+        };
       case 'delegate.approve':
         return this.approveHarness(str(0), 'human');
       case 'delegate.deny':
@@ -987,6 +1009,12 @@ export class ProjectHubService {
         return this.addHarness(obj(0), 'human');
       case 'settings.removeHarness':
         return this.removeHarness(str(0), 'human');
+      case 'settings.restoreBackup':
+        return this.store.restoreBackup(str(0));
+      case 'settings.restoreTrash':
+        return this.store.restoreTrash(str(0));
+      case 'settings.purgeTrash':
+        return { purged: await this.store.purgeTrash() };
       case 'settings.audit':
         return this.activity(undefined, typeof args[0] === 'number' ? args[0] : 100);
       default:

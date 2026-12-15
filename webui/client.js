@@ -1,1081 +1,2776 @@
 /**
- * 项目与提案面板(预构建 ESM,单文件)。
+ * 项目与提案面板（预构建 ESM，单文件）。
  *
- * 默认导出 `{ panels: { overview, project, delegate, settings } }`,与 Cortico 的
- * `src/web/shared/client-panel.ts` 契约一致。这里不 import 任何模块:浏览器侧对
- * `cortico/*` 只能 import type,所以全部用 ctx 提供的原语。
+ * 默认导出 `{ panels: { overview, project, delegate, settings } }`，与 Cortico 的
+ * `src/web/shared/client-panel.ts` 契约一致。浏览器侧只用 ctx 提供的原语和 DOM，
+ * 不 import 任何模块，不碰 document.body，也不用裸定时器。
  *
- * 数据面走 ctx.invoke(由 World 的 invoke(panel, method, args) 分派);
- * 配置写回走 ctx.setConfig。面板不碰 document.body,不用裸定时器。
+ * 视觉为「原版」：Coopanion 的纸灰/墨色/薄荷绿，深色下一步卡与线路图；
+ * 样式在 webui/client.css，按宿主面板槽宽度用媒体查询收拢。
  */
 
-const STR = {
-  zh: {
-    failed: '操作失败',
-    refresh: '刷新',
-    save: '保存',
-    add: '添加',
-    remove: '移除',
-    confirm: '确认',
-    name: '名称',
-    summary: '摘要',
-    parentDir: '父目录(纳管根)',
-    folder: '文件夹名',
-    create: '新建项目',
-    join: '加入项目',
-    overview: '项目总览',
-    overviewHint: '项目、提案、想法、步骤与任务都在这里;文档读写只在你纳管的目录内进行。',
-    projects: '项目',
-    noProjects: '还没有项目。先在「设置与安全」添加纳管目录,再新建或加入项目。',
-    statProjects: '项目',
-    statOpenTodos: '未完成任务',
-    statPending: '待审委派',
-    statDirs: '纳管目录',
-    colName: '名称',
-    colStatus: '状态',
-    colProgress: '进度',
-    colUpdated: '更新于',
-    onboardingTitle: '第一次使用?按这四步来',
-    onboardingDesc: '危险操作默认都要你确认;AI 只能在你纳管的目录内读写。',
-    onboardingSteps: [
-      '在「设置与安全」里添加一个或多个纳管目录。',
-      '在「总览」里新建项目,或加入一个已有目录。',
-      '写第一条提案或想法,再把它拆成任务。',
-      '需要外部 Agent 时,在「委派」里配置 Harness 并审批运行。',
-    ],
-    onboardingGoSettings: '去左栏的「设置与安全」面板添加目录。',
-    newProject: '新建项目',
-    newProjectDesc: '在纳管目录下建一个新文件夹并登记。',
-    joinProject: '加入已有项目',
-    joinProjectDesc: '把一个已经存在的目录登记为项目。',
-    rootDir: '目录路径',
-    created: '已创建',
-    joined: '已加入',
-    project: '项目',
-    pickProject: '先选择一个项目。',
-    noProjectsOption: '(没有项目)',
-    revision: '版本',
-    status: '状态',
-    root: '项目根',
-    summaryPh: '一句话说明这个项目',
-    namePh: '项目名',
-    folderPh: '留空则用项目名',
-    rootPh: '绝对路径,必须在纳管目录内',
-    steps: '执行步骤',
-    addStep: '新增步骤',
-    stepTitle: '步骤标题',
-    tasks: '任务',
-    addTodo: '新增任务',
-    todoTitle: '任务标题',
-    priority: '优先级',
-    step: '所属步骤',
-    none: '(无)',
-    filterAll: '全部',
-    markDoing: '开始',
-    prompt: '任务说明',
-    proposals: '提案与想法',
-    addProposal: '新增提案',
-    proposalTitle: '提案标题',
-    proposalBody: '正文',
-    submitReview: '提交评审',
-    approve: '通过',
-    reject: '驳回',
-    decisionReason: '审批理由',
-    docs: '项目文档',
-    noDocs: '还没有纳管文档。读取或写入一次文档后会自动加入监控。',
-    read: '读取',
-    untrack: '取消监控',
-    tracked: '监控中',
-    untracked: '未监控',
-    activity: '活动与审计',
-    exportProject: '导出项目',
-    importProject: '导入(会替换项目内容)',
-    importPath: '导入文件(相对项目根)',
-    exportDone: '已导出',
-    importDone: '已导入',
-    delegate: '委派',
-    harnesses: 'Harness 白名单',
-    pending: '待审批',
-    runs: '最近运行',
-    approveRun: '批准',
-    denyRun: '拒绝',
-    cancelRun: '取消',
-    output: '输出',
-    noPending: '没有待审批的委派。',
-    noHarnesses: '还没有配置 Harness。到「设置与安全」添加。',
-    settings: '设置与安全',
-    managedDirs: '纳管目录',
-    addDir: '添加目录',
-    pickDir: '选择目录…',
-    dirPh: '绝对路径',
-    removeDirWarn: '移除后,位于其中的项目将暂时无法读写。',
-    harnessEditor: 'Harness 白名单',
-    harnessId: 'id',
-    harnessLabel: '显示名',
-    command: '命令',
-    args: '参数(每行一个)',
-    cwdMode: '工作目录',
-    cwdProject: '项目根',
-    cwdManaged: '第一个纳管目录',
-    timeout: '超时(毫秒)',
-    maxOutput: '输出上限(字节)',
-    envAllow: '允许的环境变量(逗号分隔)',
-    stdinPrompt: '把 prompt 写进 stdin',
-    safety: '安全参数',
-    safetyHint: '这些是 worlds.project-hub 段的标量配置;标「重启生效」的要重启 World。',
-    warning: '降低安全性的开关,改动前请想清楚。',
-    hotRestart: '重启 World 生效',
-    backups: '备份',
-    trash: '回收站',
-    restore: '恢复',
-    purge: '清空回收站',
-    purgeConfirm: '这会永久删除回收站里的全部文件,不可撤销。',
-    noBackups: '没有备份。',
-    noTrash: '回收站是空的。',
-    audit: '审计日志',
-    viewAudit: '查看最近审计',
-    confirmRemoveDir: (d) => `确定移除纳管目录 ${d} 吗?`,
-    affectedProjects: (n) => `有 ${n} 个项目位于其中,移除后它们会暂时不可读写。`,
-    confirmApprove: (id) => `批准并启动委派 ${id}?命令以配置的工作目录和受限环境变量运行。`,
-    confirmDeny: (id) => `拒绝委派 ${id}?`,
-    confirmRestore: '恢复会覆盖当前位置的同名文件(旧文件先进回收站)。继续?',
-    saved: '已保存',
-    added: '已添加',
-    removed: '已移除',
-    enabled: '启用',
-    disabled: '停用',
-    configLabels: {
-      docWatchEnabled: '监控文档变化',
-      docWatchIntervalSec: '文档扫描间隔(秒)',
-      maxFileBytes: '单文件字节上限',
-      maxWritesPerMinute: '每分钟写操作上限',
-      allowOverwrite: '允许覆盖已有文档',
-      allowSoftDelete: '允许软删除文档',
-      harnessRequireApproval: 'Harness 委派需要人类批准',
-      harnessTimeoutMs: 'Harness 默认超时(毫秒)',
-      harnessMaxOutputBytes: 'Harness 输出上限(字节)',
-      auditRetentionDays: '审计保留天数',
+function makeText(zh) {
+  const num = (n) => new Intl.NumberFormat(zh ? 'zh-CN' : 'en-US').format(Number(n) || 0);
+  const pickOne = (a, b) => (zh ? a : b);
+  const plural = (n, one, many) => (Number(n) === 1 ? one : many);
+  const t = {
+    failed: pickOne('操作失败', 'Failed'),
+    refresh: pickOne('刷新', 'Refresh'),
+    close: pickOne('关闭', 'Close'),
+    cancel: pickOne('取消', 'Cancel'),
+    save: pickOne('保存', 'Save'),
+    add: pickOne('添加', 'Add'),
+    remove: pickOne('移除', 'Remove'),
+    edit: pickOne('编辑', 'Edit'),
+    open: pickOne('打开', 'Open'),
+    back: pickOne('返回', 'Back'),
+    confirm: pickOne('确认', 'Confirm'),
+    yes: pickOne('是', 'Yes'),
+    no: pickOne('否', 'No'),
+    saved: pickOne('已保存', 'Saved'),
+    added: pickOne('已添加', 'Added'),
+    removed: pickOne('已移除', 'Removed'),
+    created: pickOne('已创建', 'Created'),
+    joined: pickOne('已加入', 'Joined'),
+    exported: pickOne('已导出', 'Exported'),
+    imported: pickOne('已导入', 'Imported'),
+    none: pickOne('（无）', '(none)'),
+    noOutput: pickOne('没有输出。', 'No output.'),
+    empty: pickOne('暂无内容', 'Nothing here yet'),
+    num,
+    st: {
+      project: { idea: pickOne('想法', 'Idea'), proposal: pickOne('提案中', 'Proposal'), active: pickOne('进行中', 'Active'), paused: pickOne('已暂停', 'Paused'), done: pickOne('已完成', 'Done'), archived: pickOne('已归档', 'Archived') },
+      step: { todo: pickOne('待开始', 'To do'), doing: pickOne('进行中', 'In progress'), blocked: pickOne('已阻塞', 'Blocked'), done: pickOne('已完成', 'Done') },
+      todo: { todo: pickOne('待开始', 'To do'), doing: pickOne('进行中', 'In progress'), blocked: pickOne('已阻塞', 'Blocked'), review: pickOne('待评审', 'In review'), done: pickOne('已完成', 'Done') },
+      proposal: { draft: pickOne('草稿', 'Draft'), review: pickOne('待审', 'In review'), approved: pickOne('已通过', 'Approved'), rejected: pickOne('已驳回', 'Rejected') },
+      run: { 'pending-approval': pickOne('等待批准', 'Pending approval'), approved: pickOne('已批准', 'Approved'), running: pickOne('运行中', 'Running'), succeeded: pickOne('成功', 'Succeeded'), failed: pickOne('失败', 'Failed'), cancelled: pickOne('已取消', 'Cancelled'), denied: pickOne('已拒绝', 'Denied'), interrupted: pickOne('已中断', 'Interrupted') },
+      priority: { low: pickOne('低', 'Low'), normal: pickOne('普通', 'Normal'), high: pickOne('高', 'High'), urgent: pickOne('紧急', 'Urgent') },
+      actor: { ai: 'Coo', human: pickOne('你', 'You'), harness: 'Harness', system: pickOne('系统', 'System') },
     },
-    yes: '是',
-    no: '否',
-  },
-  en: {
-    failed: 'Failed',
-    refresh: 'Refresh',
-    save: 'Save',
-    add: 'Add',
-    remove: 'Remove',
-    confirm: 'Confirm',
-    name: 'Name',
-    summary: 'Summary',
-    parentDir: 'Parent (managed root)',
-    folder: 'Folder name',
-    create: 'Create project',
-    join: 'Join project',
-    overview: 'Overview',
-    overviewHint: 'Projects, proposals, ideas, steps and tasks live here; document access stays inside your managed directories.',
-    projects: 'Projects',
-    noProjects: 'No projects yet. Add a managed directory in Settings & Safety, then create or join a project.',
-    statProjects: 'Projects',
-    statOpenTodos: 'Open tasks',
-    statPending: 'Pending runs',
-    statDirs: 'Managed dirs',
-    colName: 'Name',
-    colStatus: 'Status',
-    colProgress: 'Progress',
-    colUpdated: 'Updated',
-    onboardingTitle: 'First time? Follow these four steps',
-    onboardingDesc: 'Risky actions ask for your confirmation; the AI can only read and write inside managed directories.',
-    onboardingSteps: [
-      'Add one or more managed directories in Settings & Safety.',
-      'Create a project here, or join an existing directory.',
-      'Write your first proposal or idea, then split it into tasks.',
-      'To use an external agent, add a harness in Delegation and approve its runs.',
-    ],
-    onboardingGoSettings: 'Open the Settings & Safety panel in the sidebar to add a directory.',
-    newProject: 'New project',
-    newProjectDesc: 'Create a folder under a managed root and register it.',
-    joinProject: 'Join existing project',
-    joinProjectDesc: 'Register an existing directory as a project.',
-    rootDir: 'Directory path',
-    created: 'Created',
-    joined: 'Joined',
-    project: 'Project',
-    pickProject: 'Select a project first.',
-    noProjectsOption: '(no projects)',
-    revision: 'Revision',
-    status: 'Status',
-    root: 'Project root',
-    summaryPh: 'One line about this project',
-    namePh: 'Project name',
-    folderPh: 'Defaults to the project name',
-    rootPh: 'Absolute path inside a managed directory',
-    steps: 'Execution steps',
-    addStep: 'Add step',
-    stepTitle: 'Step title',
-    tasks: 'Tasks',
-    addTodo: 'Add task',
-    todoTitle: 'Task title',
-    priority: 'Priority',
-    step: 'Step',
-    none: '(none)',
-    filterAll: 'All',
-    markDoing: 'Start',
-    prompt: 'Prompt',
-    proposals: 'Proposals & ideas',
-    addProposal: 'Add proposal',
-    proposalTitle: 'Proposal title',
-    proposalBody: 'Body',
-    submitReview: 'Submit for review',
-    approve: 'Approve',
-    reject: 'Reject',
-    decisionReason: 'Reason',
-    docs: 'Project documents',
-    noDocs: 'No tracked documents yet. Reading or writing a document starts monitoring it.',
-    read: 'Read',
-    untrack: 'Stop monitoring',
-    tracked: 'Tracked',
-    untracked: 'Not tracked',
-    activity: 'Activity & audit',
-    exportProject: 'Export project',
-    importProject: 'Import (replaces project content)',
-    importPath: 'Import file (relative to project root)',
-    exportDone: 'Exported',
-    importDone: 'Imported',
-    delegate: 'Delegation',
-    harnesses: 'Harness allowlist',
-    pending: 'Pending approval',
-    runs: 'Recent runs',
-    approveRun: 'Approve',
-    denyRun: 'Deny',
-    cancelRun: 'Cancel',
-    output: 'Output',
-    noPending: 'No delegations waiting for approval.',
-    noHarnesses: 'No harness configured. Add one in Settings & Safety.',
-    settings: 'Settings & Safety',
-    managedDirs: 'Managed directories',
-    addDir: 'Add directory',
-    pickDir: 'Pick directory…',
-    dirPh: 'Absolute path',
-    removeDirWarn: 'Projects inside it will lose access until it is added back.',
-    harnessEditor: 'Harness allowlist',
-    harnessId: 'id',
-    harnessLabel: 'Label',
-    command: 'Command',
-    args: 'Arguments (one per line)',
-    cwdMode: 'Working directory',
-    cwdProject: 'Project root',
-    cwdManaged: 'First managed directory',
-    timeout: 'Timeout (ms)',
-    maxOutput: 'Output cap (bytes)',
-    envAllow: 'Allowed env vars (comma separated)',
-    stdinPrompt: 'Write the prompt to stdin',
-    safety: 'Safety knobs',
-    safetyHint: 'Scalar settings of the worlds.project-hub section; "restart" items need a World restart.',
-    warning: 'These lower security. Think before changing them.',
-    hotRestart: 'Restart the World to apply',
-    backups: 'Backups',
-    trash: 'Trash',
-    restore: 'Restore',
-    purge: 'Empty trash',
-    purgeConfirm: 'This permanently deletes every file in the trash. It cannot be undone.',
-    noBackups: 'No backups.',
-    noTrash: 'The trash is empty.',
-    audit: 'Audit log',
-    viewAudit: 'View recent audit',
-    confirmRemoveDir: (d) => `Remove managed directory ${d}?`,
-    affectedProjects: (n) => `${n} project(s) live inside it and will lose access temporarily.`,
-    confirmApprove: (id) => `Approve and start delegation ${id}? It runs with the configured cwd and filtered environment.`,
-    confirmDeny: (id) => `Deny delegation ${id}?`,
-    confirmRestore: 'Restoring overwrites the current file (the old one goes to trash). Continue?',
-    saved: 'Saved',
-    added: 'Added',
-    removed: 'Removed',
-    enabled: 'Enabled',
-    disabled: 'Disabled',
-    configLabels: {
-      docWatchEnabled: 'Monitor document changes',
-      docWatchIntervalSec: 'Scan interval (s)',
-      maxFileBytes: 'Max file size',
-      maxWritesPerMinute: 'Writes per minute',
-      allowOverwrite: 'Allow overwriting documents',
-      allowSoftDelete: 'Allow soft deleting documents',
-      harnessRequireApproval: 'Harness runs need human approval',
-      harnessTimeoutMs: 'Harness timeout (ms)',
-      harnessMaxOutputBytes: 'Harness output cap (bytes)',
-      auditRetentionDays: 'Audit retention (days)',
-    },
-    yes: 'Yes',
-    no: 'No',
-  },
-};
 
-const pick = (lang) => (lang && String(lang).toLowerCase().startsWith('zh') ? STR.zh : STR.en);
+    workbench: pickOne('工作台', 'Workbench'),
+    localData: pickOne('本机数据', 'Local data'),
+    workbenchSummary: (projects, decisions) => zh ? `${projects} 个项目 · ${decisions} 项待决定` : `${projects} ${plural(projects, 'project', 'projects')} · ${decisions} pending`,
+    dirsOnly: (dirs) => zh ? `${dirs} 个纳管目录 · 还没有项目` : `${dirs} managed ${plural(dirs, 'folder', 'folders')} · no projects yet`,
+    noDirsSummary: pickOne('还没有纳管目录', 'No managed folder yet'),
+    newProject: pickOne('新建项目', 'New project'),
+    nextStep: pickOne('下一步', 'Next'),
+    stages: { proposal: pickOne('提案评审', 'Proposal review'), run: pickOne('委派审批', 'Run approval'), task: pickOne('当前任务', 'Current task'), project: pickOne('项目状态', 'Project status') },
+    reviewKicker: pickOne('请审阅提案', 'Review this proposal'),
+    reviewBody: pickOne('提案已写好。通过或驳回都会写入项目记录。', 'The proposal is ready. Approving or rejecting it is recorded on the project.'),
+    startReview: pickOne('开始审阅', 'Start review'),
+    reviewShort: pickOne('审阅提案', 'Review proposal'),
+    reviewProposal: pickOne('审阅提案', 'Review proposal'),
+    runKicker: (harness, project) => zh ? `${harness} 请求在「${project}」里运行` : `${harness} requests to run in “${project}”`,
+    runBody: pickOne('批准前不会启动外部命令；批准后开始计时，运行中可以取消。', 'Nothing runs until you approve. The timer starts on approval and the run can be cancelled.'),
+    reviewRun: pickOne('审阅委派', 'Review run'),
+    runShort: pickOne('处理委派', 'Review run'),
+    taskKickerDoing: pickOne('当前任务', 'Current task'),
+    taskKickerNext: pickOne('下一步任务', 'Next task'),
+    taskBody: (priority) => zh ? `${priority}优先级 · 完成后会写入项目记录。` : `${priority} priority · Completion is recorded on the project.`,
+    openTask: pickOne('处理任务', 'Open task'),
+    taskShort: pickOne('继续任务', 'Continue task'),
+    draftKicker: pickOne('提案还是草稿', 'Proposal is still a draft'),
+    draftBody: pickOne('提交评审后，由你决定通过或驳回。', 'Submit it for review and you decide whether it passes.'),
+    editProposal: pickOne('编辑并提交', 'Edit & submit'),
+    draftShort: pickOne('继续写提案', 'Continue proposal'),
+    continueKicker: pickOne('继续推进项目', 'Keep the project moving'),
+    continueBody: pickOne('当前没有待决定的事项。可以到「项目」页签补充任务或提案。', 'Nothing is waiting for a decision. Use the Project tab to add tasks or proposals.'),
+    openSummary: pickOne('查看项目摘要', 'View project summary'),
+    summaryShort: pickOne('查看摘要', 'Open summary'),
+    approx2min: pickOne('约 2 分钟 · 只需 1 个决定', 'About 2 min · one decision'),
+    chainProposalTitle: pickOne('通过后会怎样', 'After approval'),
+    chainProposal: [
+      [pickOne('记为已通过', 'Recorded as approved'), pickOne('写入决定记录', 'Decision is saved')],
+      [pickOne('可以继续拆任务', 'Tasks can be split'), pickOne('把提案落到步骤', 'Tie work to a step')],
+      [pickOne('Coo 按任务推进', 'Coo moves the work on'), pickOne('只动项目目录', 'Stays inside the project')],
+    ],
+    chainRunTitle: pickOne('批准后会怎样', 'After approval'),
+    chainRun: [
+      [pickOne('记入批准', 'Approval is recorded'), pickOne('写入审计', 'Written to the audit log')],
+      [pickOne('启动白名单命令', 'Runs the allowlisted command'), pickOne('不经过 shell', 'No shell involved')],
+      [pickOne('开始计时', 'Timer starts'), pickOne('随时可以取消', 'Can be cancelled')],
+    ],
+    chainTaskTitle: pickOne('完成后会怎样', 'After completion'),
+    chainTask: [
+      [pickOne('记为完成', 'Marked as done'), pickOne('写入时间与活动', 'Time and activity are saved')],
+      [pickOne('更新步骤进度', 'Step progress updates'), pickOne('下一步会亮起来', 'The next step lights up')],
+      [pickOne('项目继续推进', 'Project moves on'), pickOne('记录留在项目里', 'Record stays in the project')],
+    ],
+    chainProjectTitle: pickOne('项目当前状态', 'Project at a glance'),
+    chainProject: [
+      [pickOne('提案由你决定', 'You decide proposals'), pickOne('AI 只写草稿或提审', 'AI only drafts or submits')],
+      [pickOne('任务可以随时加减', 'Tasks stay flexible'), pickOne('不用一次列全', 'No need to plan it all')],
+      [pickOne('文档只读纳管目录', 'Docs stay in managed folders'), pickOne('覆盖前自动备份', 'Backed up before overwrite')],
+    ],
+    sectionProjects: pickOne('项目线路', 'Project routes'),
+    filterOpen: pickOne('进行中', 'Open'),
+    filterAll: pickOne('全部', 'All'),
+    noOpenProjects: pickOne('没有进行中的项目，切换到「全部」查看。', 'No open projects. Switch to All to see the rest.'),
+    tasksMeta: (done, total) => zh ? `${done}/${total} 任务` : `${done}/${total} tasks`,
+    updatedAt: (clock) => zh ? `更新于 ${clock}` : `Updated ${clock}`,
+    nextLabel: pickOne('下一步', 'Next'),
+    activityTitle: pickOne('最近活动', 'Recent activity'),
+    allActivity: pickOne('全部', 'All'),
+    noActivity: pickOne('还没有活动记录。', 'No activity yet.'),
+    activityCount: (n) => zh ? `${n} 条` : `${n}`,
+
+    firstUse: pickOne('第一次使用', 'First run'),
+    onboardTitle: pickOne('先选一个工作文件夹', 'Choose a working folder first'),
+    onboardDesc: pickOne('项目、提案和文档都放在里面。AI 只能读写你选中的目录，其他位置不会碰。', 'Projects, proposals and documents live inside it. The AI can only read and write the folder you choose.'),
+    stepOf: (n, total) => zh ? `第 ${n} 步 / 共 ${total} 步` : `Step ${n} of ${total}`,
+    step1: pickOne('添加纳管目录', 'Add a managed folder'),
+    step1Desc: pickOne('这是 AI 可以工作的边界。可以稍后再加第二个。', 'This is the boundary the AI works inside. You can add another later.'),
+    onlyThisDir: pickOne('仅此目录', 'This folder only'),
+    otherPlaces: pickOne('其他位置', 'Everything else'),
+    readWrite: pickOne('可读写', 'Read / write'),
+    noReadWrite: pickOne('不可读写', 'No access'),
+    dirPlaceholder: 'E:\\Projects',
+    chooseDir: pickOne('选择目录…', 'Choose folder…'),
+    addDir: pickOne('添加目录', 'Add folder'),
+    dirInputHint: pickOne('支持手动粘贴绝对路径；只选你信任的工作文件夹。', 'You can paste an absolute path; only choose a folder you trust.'),
+    afterAdd: pickOne('添加后', 'After adding'),
+    afterAddPreview: pickOne('这个目录会出现在「新建项目」的父目录里', 'It will appear as a parent folder when creating a project'),
+    afterTitle: pickOne('添加目录之后', 'After adding a folder'),
+    moreSteps: pickOne('还有 3 步', '3 steps left'),
+    nextSteps: [
+      [pickOne('新建或加入项目', 'Create or join a project'), pickOne('在刚选的目录里新建或登记项目。', 'Create a folder there or register an existing project.')],
+      [pickOne('写下第一条提案', 'Write the first proposal'), pickOne('AI 只写草稿，通过与否由你决定。', 'AI only drafts; you decide whether it passes.')],
+      [pickOne('需要时再委派', 'Delegate when needed'), pickOne('先登记 Harness；每次外部运行都会先问你。', 'Add a harness first; every external run asks you first.')],
+    ],
+    trust: [
+      [pickOne('路径围栏', 'Path fence'), pickOne('只能读写纳管目录', 'Reads and writes stay in managed folders')],
+      [pickOne('覆盖前备份', 'Backup first'), pickOne('旧版本自动留在备份里', 'Old versions stay in backups')],
+      [pickOne('删除只进回收站', 'Delete goes to trash'), pickOne('不会直接永久删除', 'Nothing is permanently deleted at once')],
+    ],
+
+    emptyTitle: pickOne('把第一个项目放进来', 'Bring in your first project'),
+    emptyDesc: pickOne('可以从空文件夹开始，也可以登记已有项目。之后每一步都会出现在这里。', 'Start with an empty folder or register an existing project. Every step shows up here.'),
+    formNewLabel: pickOne('新建项目', 'New project'),
+    formNewTitle: pickOne('先建一个空项目', 'Start with an empty project'),
+    formNewDesc: (parent) => zh ? `会在 ${parent} 里新建一个文件夹，并登记为项目。` : `A new folder is created in ${parent} and registered as a project.`,
+    projectNameLabel: pickOne('项目名称', 'Project name'),
+    projectNamePh: pickOne('例如：文档桥接入 Coopanion', 'For example: Docs bridge for Coopanion'),
+    parentLabel: pickOne('父目录（纳管根）', 'Parent (managed root)'),
+    folderLabel: pickOne('文件夹名（可选）', 'Folder name (optional)'),
+    folderPh: pickOne('留空则使用项目名', 'Defaults to the project name'),
+    summaryLabel: pickOne('一句话说明（可选）', 'One-line summary (optional)'),
+    summaryPh: pickOne('这个项目要做什么', 'What is this project about?'),
+    createBtn: pickOne('创建项目', 'Create project'),
+    createHint: pickOne('创建后可以直接开始写提案', 'You can write a proposal right after'),
+    joinLabel: pickOne('加入已有项目', 'Join an existing project'),
+    joinTitle: pickOne('登记一个已有文件夹', 'Register an existing folder'),
+    joinDesc: pickOne('把一个已经存在的目录登记为项目。', 'Register a folder that already exists as a project.'),
+    rootLabel: pickOne('目录路径', 'Folder path'),
+    rootPh: pickOne('绝对路径，必须在纳管目录内', 'Absolute path inside a managed folder'),
+    joinBtn: pickOne('加入项目', 'Join project'),
+    joinHint: pickOne('登记后不会移动或修改原文件夹。', 'The original folder is not moved or changed.'),
+    hasFolder: pickOne('已经有一个项目文件夹？', 'Already have a project folder?'),
+    joinLink: pickOne('加入已有项目', 'Join an existing project'),
+    hasFolderNew: pickOne('想新建一个空项目？', 'Want a new empty project?'),
+    newLink: pickOne('改为新建', 'Create a new one'),
+    manageDirs: pickOne('管理纳管目录', 'Manage folders'),
+    previewTitle: pickOne('一个项目的路线', 'A project route'),
+    previewDesc: pickOne('每完成一步，下一步就会亮起来', 'Finish one step and the next lights up'),
+    previewSteps: [pickOne('建好项目', 'Project'), pickOne('写提案', 'Proposal'), pickOne('拆任务', 'Tasks'), pickOne('读文档', 'Docs')],
+    previewNotes: [
+      pickOne('AI 只写草稿，通过与否由你决定', 'AI drafts; you decide whether it passes'),
+      pickOne('任务可随时增加、开始或完成', 'Tasks can be added, started or completed anytime'),
+      pickOne('文档只读纳管目录，覆盖前自动备份', 'Docs stay in managed folders and are backed up before overwrite'),
+    ],
+
+    pickProject: pickOne('先选择一个项目。', 'Select a project first.'),
+    switchProject: pickOne('切换项目', 'Switch project'),
+    settingsBtn: pickOne('项目设置', 'Settings'),
+    projectName: pickOne('项目名称', 'Project name'),
+    summary: pickOne('摘要', 'Summary'),
+    status: pickOne('状态', 'Status'),
+    revised: (n) => zh ? `修订 ${n}` : `rev ${n}`,
+    exportProject: pickOne('导出', 'Export'),
+    importProject: pickOne('导入（会替换项目内容）', 'Import (replaces project content)'),
+    importPath: pickOne('导入文件（相对项目根）', 'Import file (relative to project root)'),
+    exportDone: pickOne('已导出', 'Exported'),
+    importDone: pickOne('已导入', 'Imported'),
+    saveProject: pickOne('保存项目信息', 'Save project'),
+    routeTitle: pickOne('执行路线', 'Execution route'),
+    routeHint: pickOne('点一步，看它下面的任务', 'Pick a step to see its tasks'),
+    routeProgress: (done, total, pct) => zh ? `${done}/${total} 已完成 · ${pct}%` : `${done}/${total} done · ${pct}%`,
+    now: pickOne('现在', 'Now'),
+    addStep: pickOne('新增步骤', 'Add step'),
+    addStepTitle: pickOne('添加步骤', 'Add a step'),
+    stepTitlePh: pickOne('步骤标题', 'Step title'),
+    noSteps: pickOne('还没有步骤。先新增一个步骤，再把任务挂到它下面。', 'No steps yet. Add a step first, then attach tasks to it.'),
+    stepTasksMeta: (done, total) => zh ? `${done}/${total} 任务` : `${done}/${total} tasks`,
+    tasksTitle: pickOne('这一步的任务', 'Tasks in this step'),
+    taskStats: (doing, todo) => zh ? `${doing} 进行中 · ${todo} 待开始` : `${doing} in progress · ${todo} to do`,
+    addTodoPh: pickOne('添加任务，回车保存', 'Add a task, press Enter to save'),
+    doneCollapsed: (n) => zh ? `已完成 ${n} 项` : `${n} done`,
+    doneExpanded: pickOne('收起已完成', 'Hide done'),
+    emptyStepTasks: pickOne('这一步还没有任务。', 'No tasks in this step yet.'),
+    emptyFilterTasks: pickOne('这个筛选下没有任务。', 'No tasks match this filter.'),
+    taskMeta: (actor, priority) => zh ? `${actor} · ${priority}优先级` : `${actor} · ${priority} priority`,
+    proposalKickerReview: pickOne('待你决定', 'Needs your decision'),
+    proposalKickerDraft: pickOne('提案草稿', 'Proposal draft'),
+    proposalKickerDecided: (label) => label,
+    proposalStage: pickOne('提案评审', 'Proposal review'),
+    noProposalTitle: pickOne('还没有提案', 'No proposals yet'),
+    noProposalBody: pickOne('先写清要做什么，再由你决定是否通过。', 'Describe what to do, then you decide whether it passes.'),
+    writeProposal: pickOne('写第一条提案', 'Write the first proposal'),
+    allProposals: pickOne('全部提案', 'All proposals'),
+    proposalNoteReview: pickOne('通过或驳回都会写入决定记录，之后可以继续拆任务。', 'Approving or rejecting is recorded; you can split tasks afterwards.'),
+    proposalNoteDraft: pickOne('提交评审后，由你决定通过或驳回。', 'Submit it for review and you decide whether it passes.'),
+    proposalNoteDecided: pickOne('已写入决定记录，可以继续修改或重新提交评审。', 'The decision is recorded; you can edit or resubmit for review.'),
+    docsTitle: pickOne('项目文档', 'Project documents'),
+    docsDesc: pickOne('只监控项目目录内的文本文件，改动会通知对话。', 'Only text files inside the project are watched; changes notify the chat.'),
+    docsEmpty: pickOne('还没有纳管文档。读取或写入一次文档后会自动加入监控。', 'No tracked documents yet. Reading or writing one starts monitoring it.'),
+    docsMore: (n) => zh ? `还有 ${n} 个文档` : `${n} more document${n === 1 ? '' : 's'}`,
+    backupsLabel: (n) => zh ? `备份 ${n}` : `Backups ${n}`,
+    trashLabel: (n) => zh ? `回收站 ${n}` : `Trash ${n}`,
+    activityLabel: (n) => zh ? `活动 ${n} 条` : `Activity ${n}`,
+    proposalTitleLabel: pickOne('提案标题', 'Proposal title'),
+    proposalBodyLabel: pickOne('正文', 'Body'),
+    decisionReason: pickOne('审批理由', 'Reason'),
+    submitReview: pickOne('提交评审', 'Submit for review'),
+    approve: pickOne('通过', 'Approve'),
+    reject: pickOne('驳回', 'Reject'),
+    saveDraft: pickOne('保存草稿', 'Save draft'),
+    saveChanges: pickOne('保存修改', 'Save changes'),
+    approveDefault: pickOne('面板通过', 'Approved in panel'),
+    rejectDefault: pickOne('面板驳回', 'Rejected in panel'),
+    confirmApproveProposal: (title) => zh ? `通过提案「${title}」？通过后会写入决定记录。` : `Approve “${title}”? The decision will be recorded.`,
+    confirmRejectProposal: (title) => zh ? `驳回提案「${title}」？驳回后会写入决定记录。` : `Reject “${title}”? The decision will be recorded.`,
+    docUntrack: pickOne('取消监控', 'Stop monitoring'),
+    docReadTitle: pickOne('读取文档', 'Read document'),
+    backupModalTitle: pickOne('备份与恢复', 'Backups'),
+    trashModalTitle: pickOne('回收站', 'Trash'),
+    activityModalTitle: pickOne('活动与审计', 'Activity & audit'),
+    restore: pickOne('恢复', 'Restore'),
+    purge: pickOne('清空回收站', 'Empty trash'),
+    purgeConfirm: pickOne('这会永久删除回收站里的全部文件，不可撤销。', 'This permanently deletes every file in the trash. It cannot be undone.'),
+    confirmRestore: pickOne('恢复会覆盖当前位置的同名文件（旧文件先进回收站）。继续？', 'Restoring overwrites the current file (the old one goes to the trash first). Continue?'),
+    noBackups: pickOne('没有备份。', 'No backups.'),
+    noTrash: pickOne('回收站是空的。', 'Trash is empty.'),
+    viewAudit: pickOne('查看最近审计', 'View recent audit'),
+    projectSummaryTitle: pickOne('项目摘要', 'Project summary'),
+    projectSummaryEmpty: pickOne('还没有摘要。', 'No summary yet.'),
+    taskModalTitle: pickOne('任务', 'Task'),
+    taskStatus: pickOne('状态', 'Status'),
+    taskPriority: pickOne('优先级', 'Priority'),
+    startTask: pickOne('开始', 'Start'),
+    markDoing: pickOne('开始', 'Start'),
+    completeTask: pickOne('标记完成', 'Mark done'),
+    taskCompletedToast: pickOne('任务已完成', 'Task completed'),
+    importTitle: pickOne('导入与覆盖', 'Import & replace'),
+
+    delegateSubtitle: pickOne('委派与审批', 'Delegation and approval'),
+    pendingCount: (n) => zh ? `${n} 项委派在等你批准` : `${n} delegated ${plural(n, 'run', 'runs')} waiting for approval`,
+    noPendingTitle: pickOne('没有待审批的委派', 'No runs waiting for approval'),
+    firstPendingDesc: (harness) => zh ? `Coo 请求运行 ${harness}` : `Coo requests to run ${harness}`,
+    approvalRequired: pickOne('每次运行都需要你确认', 'Every run needs your approval'),
+    approvalOff: pickOne('当前不要求运行前确认', 'Runs do not require approval'),
+    pendingSection: pickOne('待审批', 'Pending approval'),
+    waitApproval: pickOne('等待批准', 'Waiting for approval'),
+    requestMeta: (actor, time) => zh ? `${actor} 在 ${time} 请求` : `Requested by ${actor} at ${time}`,
+    runMetaItem: (label, value) => `${label} ${value}`,
+    workdir: pickOne('工作目录', 'Working directory'),
+    timeoutItem: pickOne('超时', 'Timeout'),
+    defaultTimeout: pickOne('默认 120 秒', 'Default 120 s'),
+    noProjectLabel: pickOne('未绑定项目', 'No project'),
+    noHarnessLabel: pickOne('未知 Harness', 'Unknown harness'),
+    noShell: pickOne('不经过 shell', 'No shell'),
+    gateTitle: pickOne('批准后会', 'After approval'),
+    gateFacts: [
+      pickOne('在项目根目录运行，不经过 shell', 'Runs in the project folder without a shell'),
+      pickOne('只传入白名单里的环境变量', 'Only allowlisted environment variables are passed'),
+      pickOne('最多 10 分钟，运行中可以取消', 'Up to 10 minutes; can be cancelled while running'),
+    ],
+    approveRun: pickOne('批准并运行', 'Approve & run'),
+    denyRun: pickOne('拒绝', 'Deny'),
+    cancelRun: pickOne('取消', 'Cancel'),
+    confirmApprove: (id) => zh ? `批准并启动委派 ${id}？命令会以配置的工作目录和受限环境变量运行。` : `Approve and start ${id}? It runs with the configured working directory and restricted environment.`,
+    confirmDeny: (id) => zh ? `拒绝委派 ${id}？` : `Deny delegation ${id}?`,
+    noPending: pickOne('没有待审批的委派。', 'No delegations waiting for approval.'),
+    approveGateHint: pickOne('批准后开始计时；输出上限 256 KB。', 'The timer starts on approval; output is capped at 256 KB.'),
+    harnesses: pickOne('Harness 白名单', 'Harness allowlist'),
+    harnessDesc: pickOne('只有登记过的命令可以接收委派。', 'Only registered commands can receive delegations.'),
+    harnessEmpty: pickOne('还没有配置 Harness。到「设置与安全」添加。', 'No harness configured yet. Add one in Settings & Safety.'),
+    harnessManageHint: pickOne('在「设置与安全」页签添加或移除 Harness。', 'Add or remove harnesses in the Settings & Safety tab.'),
+    harnessDetails: pickOne('Harness 详情', 'Harness details'),
+    lastRun: pickOne('上次运行', 'Last run'),
+    noRuns: pickOne('还没有运行', 'No runs yet'),
+    recentRuns: pickOne('最近运行', 'Recent runs'),
+    allRuns: pickOne('全部', 'All'),
+    runOutputTitle: pickOne('运行输出', 'Run output'),
+    runRetain: pickOne('保留最近 20 次运行', 'Keeps the last 20 runs'),
+    runLogRetain: pickOne('日志保留 30 天', 'Logs kept for 30 days'),
+    footerAudit: pickOne('批准与拒绝都会写入审计记录。', 'Approvals and denials are written to the audit log.'),
+    defaultLimits: pickOne('输出上限 256 KB · 默认超时 120 秒', 'Output cap 256 KB · default timeout 120 s'),
+    viewOutput: pickOne('查看', 'View'),
+    harnessNotSet: pickOne('未设置', 'Not set'),
+
+    securityOn: pickOne('安全边界生效中', 'Safety boundary is active'),
+    securityDesc: pickOne('AI 只能读写纳管目录内的文本文件', 'The AI can only read and write text files inside managed folders'),
+    settingsSummary: (dirs, harnesses) => zh ? `${dirs} 个目录 · ${harnesses} 个 Harness · 覆盖前自动备份` : `${dirs} folders · ${harnesses} harnesses · backup before overwrite`,
+    managedDirs: pickOne('纳管目录', 'Managed folders'),
+    dirsDesc: pickOne('AI 只能读写这些目录里的项目文件。', 'The AI can only read and write project files inside these folders.'),
+    pathFence: pickOne('路径围栏', 'Path fence'),
+    dirMeta: (projects) => zh ? `${projects} 个项目 · 可读写` : `${projects} ${plural(projects, 'project', 'projects')} · read/write`,
+    dirNewPh: 'D:\\Work\\new-project',
+    dirInputHint: pickOne('支持绝对路径；保存前会校验目录是否存在。', 'Absolute paths only; the folder is checked before saving.'),
+    pickDir: pickOne('选择…', 'Choose…'),
+    addDirShort: pickOne('添加', 'Add'),
+    confirmRemoveDir: (d) => zh ? `移除纳管目录 ${d} 吗？` : `Remove managed folder ${d}?`,
+    affectedProjects: (n) => zh ? `有 ${n} 个项目位于其中，移除后它们会暂时不可读写。` : `${n} project(s) live inside it and will lose access temporarily.`,
+    confirmRemoveHarness: (id) => zh ? `移除 Harness ${id}？` : `Remove harness ${id}?`,
+    harnessEditor: pickOne('Harness 白名单', 'Harness allowlist'),
+    addHarnessTitle: pickOne('添加 Harness', 'Add harness'),
+    harnessId: 'id',
+    harnessLabel: pickOne('显示名', 'Label'),
+    command: pickOne('命令', 'Command'),
+    args: pickOne('参数（每行一个）', 'Arguments (one per line)'),
+    harnessArgsPh: pickOne('每行一个参数', 'One argument per line'),
+    harnessIdPh: 'codex',
+    harnessLabelPh: 'Codex',
+    commandPh: 'codex',
+    cwdMode: pickOne('工作目录', 'Working directory'),
+    cwdProject: pickOne('项目根', 'Project root'),
+    cwdManaged: pickOne('第一个纳管目录', 'First managed folder'),
+    timeout: pickOne('超时（毫秒）', 'Timeout (ms)'),
+    maxOutput: pickOne('输出上限（字节）', 'Output cap (bytes)'),
+    envAllow: pickOne('允许的环境变量（逗号分隔）', 'Allowed env vars (comma separated)'),
+    envAllowPh: 'OPENAI_API_KEY, HTTPS_PROXY',
+    stdinPrompt: pickOne('把 prompt 写进 stdin', 'Write prompt to stdin'),
+    harnessListTitle: pickOne('Harness 白名单', 'Harness allowlist'),
+    harnessDesc2: pickOne('只有在这里登记过的命令才能接收委派。', 'Only commands registered here can receive delegations.'),
+    harnessViewRuns: pickOne('查看运行', 'View runs'),
+    harnessEdit: pickOne('编辑', 'Edit'),
+    harnessRemove: pickOne('移除', 'Remove'),
+    safety: pickOne('安全参数', 'Safety settings'),
+    safetyDesc: pickOne('修改后立即生效；带琥珀点的开关会降低安全性。', 'Changes apply immediately; amber-marked switches lower safety.'),
+    riskLegend: pickOne('降低安全性', 'Lowers safety'),
+    saveSafety: pickOne('保存安全参数', 'Save safety settings'),
+    rebuildNote: pickOne('改动后需重启 World', 'Needs a World restart'),
+    configLabels: {
+      docWatchEnabled: pickOne('监控文档变化', 'Watch document changes'),
+      docWatchIntervalSec: pickOne('文档扫描间隔', 'Scan interval'),
+      maxFileBytes: pickOne('单文件上限', 'Max file size'),
+      maxWritesPerMinute: pickOne('每分钟写操作', 'Writes per minute'),
+      allowOverwrite: pickOne('允许覆盖已有文档', 'Allow overwriting documents'),
+      allowSoftDelete: pickOne('允许软删除文档', 'Allow soft deleting documents'),
+      harnessRequireApproval: pickOne('Harness 需要批准', 'Harness needs approval'),
+      harnessTimeoutMs: pickOne('Harness 默认超时', 'Harness default timeout'),
+      harnessMaxOutputBytes: pickOne('Harness 输出上限', 'Harness output cap'),
+      auditRetentionDays: pickOne('审计保留', 'Audit retention'),
+    },
+    configHints: {
+      docWatchEnabled: pickOne('外部改动会通知对话', 'External changes notify the chat'),
+      docWatchIntervalSec: pickOne('改动后需重启 World', 'Needs a World restart'),
+      maxFileBytes: pickOne('超过就拒绝读写', 'Larger files are rejected'),
+      maxWritesPerMinute: pickOne('AI 与人类共用', 'Shared by AI and people'),
+      allowOverwrite: pickOne('覆盖前自动备份', 'Backs up before overwriting'),
+      allowSoftDelete: pickOne('删除只进回收站', 'Deletes go to the trash'),
+      harnessRequireApproval: pickOne('关掉后 AI 可直接运行', 'Off means AI can run directly'),
+      harnessTimeoutMs: pickOne('超时后强制结束', 'Terminates on timeout'),
+      harnessMaxOutputBytes: pickOne('超出部分写入日志', 'Extra output goes to the log'),
+      auditRetentionDays: pickOne('超期记录自动清理', 'Older entries are cleaned up'),
+    },
+    configUnits: {
+      docWatchIntervalSec: pickOne('秒', 's'),
+      maxFileBytes: pickOne('字节', 'bytes'),
+      maxWritesPerMinute: pickOne('次', 'writes'),
+      harnessTimeoutMs: pickOne('毫秒', 'ms'),
+      harnessMaxOutputBytes: pickOne('字节', 'bytes'),
+      auditRetentionDays: pickOne('天', 'days'),
+    },
+    dataTitle: pickOne('数据与恢复', 'Data & recovery'),
+    backups: pickOne('备份', 'Backups'),
+    trash: pickOne('回收站', 'Trash'),
+    audit: pickOne('审计', 'Audit'),
+    latestBackup: pickOne('最近', 'Latest'),
+    latestAudit: pickOne('最新', 'Latest'),
+    viewBackup: pickOne('查看备份', 'View backups'),
+    openTrash: pickOne('打开回收站', 'Open trash'),
+    auditRetain: (days) => zh ? `保留 ${days} 天` : `Kept ${days} days`,
+    auditEmpty: pickOne('还没有审计记录。', 'No audit entries yet.'),
+    footerLock: pickOne('Harness 白名单与纳管目录只由你在面板中修改。', 'Only you can change harness allowlists and managed folders from the panel.'),
+    configPath: 'worlds.project-hub',
+    auditVerbs: {
+      'project.create': pickOne('创建了项目', 'created project'),
+      'project.join': pickOne('加入了项目', 'joined project'),
+      'project.update': pickOne('更新了项目', 'updated project'),
+      'project.import': pickOne('导入了项目', 'imported project'),
+      'step.add': pickOne('新增了步骤', 'added step'),
+      'step.update': pickOne('更新了步骤', 'updated step'),
+      'todo.add': pickOne('新增了任务', 'added task'),
+      'todo.update': pickOne('更新了任务', 'updated task'),
+      'todo.done': pickOne('完成了任务', 'completed task'),
+      'proposal.add': pickOne('新增了提案', 'added proposal'),
+      'proposal.update': pickOne('更新了提案', 'updated proposal'),
+      'proposal.decide': pickOne('决定了提案', 'decided proposal'),
+      'doc.delete': pickOne('删除了文档', 'deleted document'),
+      'doc.track': pickOne('开始监控文档', 'started watching document'),
+      'doc.untrack': pickOne('取消监控文档', 'stopped watching document'),
+      'doc.hash': pickOne('检测到文档改动', 'detected document change'),
+      'harness.add': pickOne('新增了 Harness', 'added harness'),
+      'harness.remove': pickOne('移除了 Harness', 'removed harness'),
+      'harness.request': pickOne('请求运行 Harness', 'requested harness run'),
+      'harness.approve': pickOne('批准了 Harness', 'approved harness run'),
+      'harness.deny': pickOne('拒绝了 Harness', 'denied harness run'),
+      'managedDir.add': pickOne('添加了纳管目录', 'added managed folder'),
+      'managedDir.remove': pickOne('移除了纳管目录', 'removed managed folder'),
+    },
+  };
+  return t;
+}
 
 const BOOL_KEYS = ['docWatchEnabled', 'allowOverwrite', 'allowSoftDelete', 'harnessRequireApproval'];
-const NUMBER_KEYS = [
-  'docWatchIntervalSec',
-  'maxFileBytes',
-  'maxWritesPerMinute',
-  'harnessTimeoutMs',
-  'harnessMaxOutputBytes',
-  'auditRetentionDays',
-];
+const NUMBER_KEYS = ['docWatchIntervalSec', 'maxFileBytes', 'maxWritesPerMinute', 'harnessTimeoutMs', 'harnessMaxOutputBytes', 'auditRetentionDays'];
 const WARN_KEYS = new Set(['allowOverwrite', 'allowSoftDelete', 'harnessRequireApproval']);
 const RESTART_KEYS = new Set(['docWatchIntervalSec']);
 
-function tone(status) {
-  if (['done', 'approved', 'succeeded', 'active'].includes(status)) return 'on';
-  if (['blocked', 'rejected', 'failed', 'cancelled', 'interrupted', 'archived'].includes(status)) return 'off';
-  return 'plain';
+function message(error) {
+  return error && error.message ? error.message : String(error);
 }
 
-function h(ui, tag, cls, text) {
-  return ui.h(tag, cls, text);
+function h(ui, tag, className, text) {
+  const node = ui.h(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
 }
 
-function div(ui, cls) {
-  return h(ui, 'div', cls || null);
+function append(parent, ...items) {
+  for (const item of items) {
+    if (item === undefined || item === null || item === false) continue;
+    parent.append(item);
+  }
+  return parent;
 }
 
-function pill(ui, status) {
-  return ui.pill(String(status), tone(status));
+function toast(ctx, text, tone) {
+  try {
+    ctx.ui.toast(String(text), tone || 'plain');
+  } catch {
+    /* 宿主不支持 toast 时不影响面板 */
+  }
 }
 
 async function call(ctx, t, method, args) {
   try {
-    return await ctx.invoke(method, args);
+    return await ctx.invoke(method, args || []);
   } catch (error) {
-    ctx.ui.toast(`${t.failed}: ${error && error.message ? error.message : String(error)}`, 'bad');
+    toast(ctx, `${t.failed}: ${message(error)}`, 'bad');
     return undefined;
   }
 }
 
-function button(ui, label, onClick, variant) {
-  return ui.button(label, { variant: variant || 'plain', size: 'sm', onClick });
+async function quiet(ctx, method, args, fallback) {
+  try {
+    return await ctx.invoke(method, args || []);
+  } catch {
+    return fallback;
+  }
 }
 
-function section(ui, root, title, desc) {
-  const node = ui.section(title, desc);
-  root.append(node);
-  return node;
+async function confirmAction(ctx, options) {
+  try {
+    return !!(await ctx.ui.confirm(options));
+  } catch {
+    return false;
+  }
 }
 
-function fold(ui, root, title, desc) {
-  const s = ui.foldSheet(title, { title, desc, defaultOpen: false });
-  root.append(s.el);
-  return s;
+function fmtClock(ctx, value) {
+  try {
+    if (ctx.ui.fmt && typeof ctx.ui.fmt.clock === 'function') return String(ctx.ui.fmt.clock(value));
+  } catch {
+    /* fall through */
+  }
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value || '—');
+  return d.toLocaleString();
 }
 
-function table(ui, head) {
-  return ui.table({ head });
+function fmtBytes(ctx, value) {
+  try {
+    if (ctx.ui.fmt && typeof ctx.ui.fmt.bytes === 'function') return String(ctx.ui.fmt.bytes(value));
+  } catch {
+    /* fall through */
+  }
+  return `${Number(value) || 0} B`;
+}
+
+function clip(text, max) {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, Math.max(0, max - 1))}…` : s;
+}
+
+function firstLine(text, max) {
+  const s = String(text ?? '').trim().split(/\r?\n/)[0] || '';
+  return clip(s, max);
+}
+
+function statusLabel(t, kind, value) {
+  const group = t.st[kind];
+  return (group && group[value]) || String(value ?? '');
+}
+
+function toneFor(kind, value) {
+  if (kind === 'project') return value === 'active' ? 'accent' : value === 'paused' ? 'warn' : value === 'done' ? 'accent' : 'neutral';
+  if (kind === 'step') return value === 'done' ? 'accent' : value === 'doing' ? 'accent' : value === 'blocked' ? 'warn' : 'neutral';
+  if (kind === 'todo') return value === 'done' ? 'accent' : value === 'doing' ? 'accent' : value === 'blocked' || value === 'review' ? 'warn' : 'neutral';
+  if (kind === 'proposal') return value === 'approved' ? 'accent' : value === 'rejected' ? 'danger' : value === 'review' ? 'warn' : 'neutral';
+  if (kind === 'run') return value === 'succeeded' || value === 'approved' ? 'accent' : value === 'failed' || value === 'denied' ? 'danger' : value === 'pending-approval' || value === 'running' ? 'warn' : 'neutral';
+  return 'neutral';
+}
+
+function badge(ui, text, tone) {
+  const b = h(ui, 'span', `ph-badge ph-badge--${tone || 'neutral'}`, text);
+  const dot = h(ui, 'span', 'ph-badge__dot', '');
+  b.replaceChildren(dot, h(ui, 'span', 'ph-badge__text', text));
+  return b;
+}
+
+function statusBadge(ui, t, kind, value) {
+  return badge(ui, statusLabel(t, kind, value), toneFor(kind, value));
+}
+
+function meter(ui, percent, cls) {
+  const track = h(ui, 'div', `ph-meter ${cls || ''}`.trim());
+  const fill = h(ui, 'div', 'ph-meter__fill');
+  fill.style.width = `${Math.max(0, Math.min(100, Math.round(percent)))}%`;
+  track.append(fill);
+  return track;
+}
+
+function field(ui, label, control, hint) {
+  const wrap = h(ui, 'div', 'ph-field');
+  wrap.append(h(ui, 'div', 'ph-field__label', label), control);
+  if (hint) wrap.append(h(ui, 'div', 'ph-field__hint', hint));
+  return wrap;
+}
+
+function textInput(ui, value, placeholder, cls, type) {
+  const el = h(ui, 'input', `ph-input ${cls || ''}`.trim());
+  el.type = type || 'text';
+  el.value = value === undefined || value === null ? '' : String(value);
+  if (placeholder) el.placeholder = placeholder;
+  return el;
+}
+
+function textArea(ui, value, placeholder, cls, rows) {
+  const el = h(ui, 'textarea', `ph-input ph-textarea ${cls || ''}`.trim());
+  el.value = value === undefined || value === null ? '' : String(value);
+  if (placeholder) el.placeholder = placeholder;
+  el.rows = rows || 4;
+  return el;
+}
+
+function selectInput(ui, options, value, cls, onChange) {
+  const el = h(ui, 'select', `ph-select ${cls || ''}`.trim());
+  for (const option of options) {
+    const opt = h(ui, 'option', null, option.label);
+    opt.value = String(option.value);
+    el.append(opt);
+  }
+  el.value = value === undefined || value === null ? '' : String(value);
+  if (typeof onChange === 'function') el.addEventListener('change', () => onChange(el.value));
+  return el;
+}
+
+function button(ctx, label, cls, onClick, options) {
+  const opts = options || {};
+  const b = h(ctx.ui, 'button', cls, label);
+  b.type = 'button';
+  if (opts.title) b.title = opts.title;
+  b.addEventListener('click', async (ev) => {
+    if (opts.stop && ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      await onClick(ev);
+    } finally {
+      b.disabled = false;
+    }
+  });
+  return b;
+}
+
+function linkButton(ui, label, onClick, cls) {
+  const b = h(ui, 'button', `ph-link ${cls || ''}`.trim(), label);
+  b.type = 'button';
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function openModal(ctx, title, opts) {
+  const options = opts || {};
+  const ui = ctx.ui;
+  const wrapper = h(ui, 'div', 'ph-drawer');
+  const body = h(ui, 'div', 'ph-modal__body');
+  const foot = h(ui, 'div', 'ph-modal__foot');
+  append(wrapper, body, foot);
+  let closed = false;
+  let disposable = null;
+  let titleEl = null;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (disposable && typeof disposable.dispose === 'function') disposable.dispose();
+    else if (disposable && typeof disposable.close === 'function') disposable.close();
+    else if (disposable && disposable.backdrop && typeof disposable.backdrop.remove === 'function') disposable.backdrop.remove();
+    if (options.onClose) options.onClose();
+  };
+  if (typeof ui.drawer === 'function') {
+    disposable = ui.drawer(title, wrapper);
+    if (!disposable) disposable = { dispose() { if (typeof wrapper.remove === 'function') wrapper.remove(); } };
+    return { body, foot, titleEl, close, backdrop: null, modal: null };
+  }
+  const backdrop = h(ui, 'div', 'ph-modal-backdrop');
+  const modal = h(ui, 'div', 'ph-modal');
+  const head = h(ui, 'div', 'ph-modal__head');
+  titleEl = h(ui, 'div', 'ph-modal__title', title);
+  const closeBtn = h(ui, 'button', 'ph-modal__close', '×');
+  closeBtn.type = 'button';
+  closeBtn.title = pickCloseTitle(ctx);
+  append(head, titleEl, closeBtn);
+  append(modal, head, wrapper);
+  backdrop.append(modal);
+  ctx.root.append(backdrop);
+  closeBtn.addEventListener('click', close);
+  backdrop.addEventListener('click', (ev) => { if (ev && ev.target === backdrop) close(); });
+  disposable = { dispose() { if (typeof backdrop.remove === 'function') backdrop.remove(); }, backdrop, modal };
+  return { body, foot, titleEl, close, backdrop, modal };
+}
+
+function pickCloseTitle(ctx) {
+  return /^zh/i.test(String(ctx.language || '')) ? '关闭' : 'Close';
+}
+
+function modalActions(ui, ...items) {
+  const row = h(ui, 'div', 'ph-modal__actions');
+  append(row, ...items);
+  return row;
+}
+
+function cancelButton(ctx, modal, t) {
+  return button(ctx, t.cancel, 'ph-btn ph-btn--ghost', () => modal.close());
+}
+
+function actorLabel(t, actor) {
+  return t.st.actor[actor] || String(actor || 'system');
+}
+
+function prettyAudit(t, event) {
+  const verb = (t.auditVerbs && t.auditVerbs[event.action]) || event.action || '';
+  let text = verb;
+  if (event.detail) text += ` ${event.detail}`;
+  if (event.result && event.result !== 'ok') text += ` · ${event.result === 'denied' ? 'denied' : 'error'}`;
+  return clip(text, 140);
+}
+
+function auditRow(ctx, t, event, withTime) {
+  const ui = ctx.ui;
+  const row = h(ui, 'div', 'ph-auditrow');
+  row.append(h(ui, 'span', 'ph-auditrow__time', fmtClock(ctx, event.ts)));
+  row.append(h(ui, 'span', `ph-dot ph-dot--${event.actor === 'ai' ? 'accent' : event.actor === 'human' ? 'ink' : 'dim'}`, ''));
+  row.append(h(ui, 'span', 'ph-auditrow__who', actorLabel(t, event.actor)));
+  row.append(h(ui, 'span', 'ph-auditrow__text', prettyAudit(t, event)));
+  return row;
+}
+
+function emptyBox(ui, title, body) {
+  const box = h(ui, 'div', 'ph-emptybox');
+  box.append(h(ui, 'div', 'ph-emptybox__title', title));
+  if (body) box.append(h(ui, 'div', 'ph-emptybox__body', body));
+  return box;
 }
 
 // ---------------------------------------------------------------------------
 // 总览
 // ---------------------------------------------------------------------------
 
-function mountOverview(ctx) {
-  const t = pick(ctx.language);
-  const ui = ctx.ui;
-  const root = ctx.root;
-  root.append(h(ui, 'h2', null, t.overview));
-  root.append(h(ui, 'p', 'muted', t.overviewHint));
-  const stats = div(ui);
-  const guide = div(ui);
-  const forms = div(ui);
-  const tableBox = div(ui);
-  root.append(stats, guide, forms, tableBox, h(ui, 'h3', null, t.projects));
-
-  const projectDetail = async (id) => {
-    const project = await call(ctx, t, 'get', [id]);
-    if (!project) return;
-    const body = div(ui);
-    body.append(
-      ui.kv([
-        { k: t.status, v: pill(ui, project.status) },
-        { k: t.revision, v: String(project.revision) },
-        { k: t.root, v: project.rootDir },
-        { k: t.summary, v: project.summary || '—' },
-      ]),
-    );
-    const log = ui.log({ empty: '—', max: 40 });
-    for (const todo of project.todos.slice(0, 40)) log.append(`[${todo.status}] ${todo.title}`);
-    body.append(h(ui, 'h4', null, t.tasks), log.el);
-    ui.drawer(project.name, body);
-  };
-
-  const renderList = (state) => {
-    if (!state.projects.length) return ui.placeholder(t.noProjects);
-    const tbl = table(ui, [t.colName, t.colStatus, t.colProgress, t.colUpdated]);
-    for (const p of state.projects) {
-      const row = tbl.addRow([
-        p.name,
-        pill(ui, p.status),
-        `${p.counts.todosDone}/${p.counts.todos} · ${p.counts.proposals}`,
-        ui.fmt.clock(p.updatedAt),
-      ]);
-      row.style.cursor = 'pointer';
-      row.addEventListener('click', () => void projectDetail(p.id));
-    }
-    return tbl.el;
-  };
-
-  const renderGuide = (state) => {
-    const box = div(ui);
-    if (state.managedDirs.length) return box;
-    const card = ui.sheet({ title: t.onboardingTitle, desc: t.onboardingDesc });
-    const list = h(ui, 'ol');
-    for (const step of t.onboardingSteps) list.append(h(ui, 'li', null, step));
-    card.body.append(list, ui.msgline(t.onboardingGoSettings));
-    box.append(card.el);
-    return box;
-  };
-
-  const renderForms = (state) => {
-    const box = div(ui);
-
-    const createSheet = ui.foldSheet('new-project', { title: t.newProject, desc: t.newProjectDesc, defaultOpen: false });
-    const name = ui.input({ placeholder: t.namePh });
-    const summary = ui.input({ placeholder: t.summaryPh });
-    const parent = ui.select({ options: state.managedDirs.length ? state.managedDirs : [t.noProjectsOption] });
-    const folder = ui.input({ placeholder: t.folderPh });
-    const createMsg = ui.msgline();
-    createSheet.body.append(
-      ui.field(t.name, name),
-      ui.field(t.summary, summary),
-      ui.field(t.parentDir, parent),
-      ui.field(t.folder, folder),
-      ui.actions(),
-    );
-    createSheet.body.lastChild.append(
-      button(
-        ui,
-        t.create,
-        async () => {
-          const created = await call(ctx, t, 'create', [
-            { name: name.value, summary: summary.value, parentDir: parent.value, folder: folder.value },
-          ]);
-          if (created) {
-            createMsg.textContent = t.created;
-            await refresh();
-          }
-        },
-        'primary',
-      ),
-    );
-    createSheet.body.append(createMsg);
-    box.append(createSheet.el);
-
-    const joinSheet = ui.foldSheet('join-project', { title: t.joinProject, desc: t.joinProjectDesc, defaultOpen: false });
-    const joinName = ui.input({ placeholder: t.namePh });
-    const joinRoot = ui.input({ placeholder: t.rootPh });
-    const joinSummary = ui.input({ placeholder: t.summaryPh });
-    const joinMsg = ui.msgline();
-    joinSheet.body.append(
-      ui.field(t.name, joinName),
-      ui.field(t.rootDir, joinRoot),
-      ui.field(t.summary, joinSummary),
-      ui.actions(),
-    );
-    joinSheet.body.lastChild.append(
-      button(
-        ui,
-        t.join,
-        async () => {
-          const joined = await call(ctx, t, 'join', [
-            { name: joinName.value, rootDir: joinRoot.value, summary: joinSummary.value },
-          ]);
-          if (joined) {
-            joinMsg.textContent = t.joined;
-            await refresh();
-          }
-        },
-        'primary',
-      ),
-    );
-    joinSheet.body.append(joinMsg);
-    box.append(joinSheet.el);
-    return box;
-  };
-
-  const refresh = async () => {
-    const state = await call(ctx, t, 'state');
-    if (!state) return;
-    stats.replaceChildren(
-      ui.statgrid([
-        { k: t.statProjects, v: state.projects.length },
-        { k: t.statOpenTodos, v: state.projects.reduce((n, p) => n + p.counts.todosOpen, 0) },
-        { k: t.statPending, v: state.pending.length, accent: state.pending.length > 0 },
-        { k: t.statDirs, v: state.managedDirs.length },
-      ]),
-    );
-    guide.replaceChildren(renderGuide(state));
-    forms.replaceChildren(renderForms(state));
-    tableBox.replaceChildren(renderList(state));
-  };
-
-  root.append(ui.actions());
-  root.lastChild.append(button(ui, t.refresh, () => void refresh()));
-  void refresh();
+function priorityRank(p) {
+  return { urgent: 0, high: 1, normal: 2, low: 3 }[p] ?? 4;
 }
 
-// ---------------------------------------------------------------------------
-// 项目
-// ---------------------------------------------------------------------------
+function pickOpenTodo(detail) {
+  const todos = (detail && Array.isArray(detail.todos) ? detail.todos : []).filter((x) => x.status !== 'done');
+  if (!todos.length) return null;
+  return [...todos].sort((a, b) => {
+    const da = a.status === 'doing' ? 0 : 1;
+    const db = b.status === 'doing' ? 0 : 1;
+    if (da !== db) return da - db;
+    const pa = priorityRank(a.priority);
+    const pb = priorityRank(b.priority);
+    if (pa !== pb) return pa - pb;
+    return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  })[0];
+}
 
-function mountProject(ctx) {
-  const t = pick(ctx.language);
+function stepTaskCounts(project, step) {
+  const items = (project?.todos || []).filter((x) => x.stepId === step.id);
+  return { done: items.filter((x) => x.status === 'done').length, total: items.length };
+}
+
+function sortedSteps(project) {
+  return [...((project && Array.isArray(project.steps) ? project.steps : []))].sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function buildMiniRail(ui, t, project, summary) {
+  const steps = sortedSteps(project);
+  if (!steps.length) {
+    const total = summary?.counts?.todos || 0;
+    const done = summary?.counts?.todosDone || 0;
+    const wrap = h(ui, 'div', 'ph-mini-fallback');
+    wrap.append(meter(ui, total ? (done / total) * 100 : 0));
+    wrap.append(h(ui, 'div', 'ph-mini-fallback__label', t.tasksMeta(done, total)));
+    return wrap;
+  }
+  const shown = steps.length > 5 ? steps.slice(0, 4) : steps;
+  let active = shown.findIndex((s) => s.status === 'doing');
+  if (active < 0) active = shown.findIndex((s) => s.status !== 'done');
+  let lastDone = -1;
+  for (let i = 0; i < shown.length; i += 1) if (shown[i].status === 'done') lastDone = i;
+  const n = shown.length;
+  const rail = h(ui, 'div', 'ph-mini-rail');
+  const inner = h(ui, 'div', 'ph-mini-rail__inner');
+  const leftPct = 100 / (2 * n);
+  const track = h(ui, 'div', 'ph-mini-rail__track');
+  track.style.left = `${leftPct}%`;
+  track.style.right = `${leftPct}%`;
+  inner.append(track);
+  const progress = h(ui, 'div', 'ph-mini-rail__progress');
+  const spanTo = active >= 0 ? active : Math.max(0, lastDone);
+  progress.style.left = `${leftPct}%`;
+  progress.style.width = `${(spanTo * 100) / n}%`;
+  inner.append(progress);
+  const stations = h(ui, 'div', 'ph-mini-rail__stations');
+  for (const step of shown) {
+    const st = h(ui, 'div', 'ph-ministation');
+    const dot = h(ui, 'div', `ph-minidot ph-minidot--${step.status === 'done' ? 'done' : step.status === 'doing' ? 'doing' : step.status === 'blocked' ? 'blocked' : 'todo'}`, step.status === 'done' ? '✓' : '');
+    const label = h(ui, 'div', `ph-ministation__label ${step.status === 'doing' ? 'is-active' : ''}`, step.title);
+    st.append(dot, label);
+    stations.append(st);
+  }
+  inner.append(stations);
+  rail.append(inner);
+  if (steps.length > shown.length) rail.append(h(ui, 'div', 'ph-mini-rail__more', `+${steps.length - shown.length}`));
+  return rail;
+}
+
+function buildStaticRail(ui, labels, activeIndex) {
+  const n = labels.length;
+  const rail = h(ui, 'div', 'ph-previewrail');
+  const inner = h(ui, 'div', 'ph-previewrail__inner');
+  const leftPct = 100 / (2 * n);
+  const track = h(ui, 'div', 'ph-previewrail__track');
+  track.style.left = `${leftPct}%`;
+  track.style.right = `${leftPct}%`;
+  inner.append(track);
+  const progress = h(ui, 'div', 'ph-previewrail__progress');
+  progress.style.left = `${leftPct}%`;
+  progress.style.width = `${(activeIndex * 100) / n}%`;
+  inner.append(progress);
+  const stations = h(ui, 'div', 'ph-previewrail__stations');
+  labels.forEach((label, i) => {
+    const st = h(ui, 'div', 'ph-previewstation');
+    const dot = h(ui, 'div', `ph-minidot ph-minidot--${i < activeIndex ? 'done' : i === activeIndex ? 'doing' : 'todo'}`, i < activeIndex ? '✓' : '');
+    st.append(dot, h(ui, 'div', `ph-mini-rail__label ${i === activeIndex ? 'is-active' : ''}`, label));
+    stations.append(st);
+  });
+  inner.append(stations);
+  rail.append(inner);
+  return rail;
+}
+
+function mountOverview(ctx) {
   const ui = ctx.ui;
+  const zh = /^zh/i.test(String(ctx.language || ''));
+  const L = (a, b) => (zh ? a : b);
+  const t = makeText(zh);
   const root = ctx.root;
-  root.append(h(ui, 'h2', null, t.project));
-  const toolbar = div(ui);
-  const content = div(ui);
-  root.append(toolbar, content);
+  const panel = h(ui, 'div', 'ph-panel');
+  root.replaceChildren(panel);
 
-  let currentId = '';
-  let filter = 'all';
+  let state = null;
+  let details = new Map();
+  let selectedId = '';
+  let activity = [];
+  let filter = 'active';
+  let emptyMode = 'create';
+  let modal = null;
+  let loading = false;
 
-  const refreshOptions = async () => {
-    const list = await call(ctx, t, 'list');
-    if (!list) return;
-    if (!list.length) {
-      toolbar.replaceChildren(ui.placeholder(t.noProjects));
-      content.replaceChildren();
-      currentId = '';
+  const closeModal = () => {
+    if (!modal) return;
+    const m = modal;
+    modal = null;
+    m.close();
+  };
+  const showModal = (title, opts) => {
+    closeModal();
+    const m = openModal(ctx, title, Object.assign({}, opts || {}, { onClose: () => { if (modal === m) modal = null; } }));
+    modal = m;
+    return m;
+  };
+
+  async function pickInto(inputEl) {
+    try {
+      const picked = await ctx.pickPath({ kind: 'directory' });
+      if (picked && inputEl) inputEl.value = picked;
+    } catch (error) {
+      toast(ctx, `${t.failed}: ${message(error)}`, 'bad');
+    }
+  }
+
+  function pendingDecisions() {
+    let n = state && state.pending ? state.pending.length : 0;
+    for (const p of state?.projects || []) {
+      const d = details.get(p.id);
+      if (d && (d.proposals || []).some((x) => x.status === 'review')) n += 1;
+    }
+    return n;
+  }
+
+  function pickDefaultProject() {
+    const projects = state?.projects || [];
+    if (!projects.length) return '';
+    const withReview = projects.find((p) => (details.get(p.id)?.proposals || []).some((x) => x.status === 'review'));
+    if (withReview) return withReview.id;
+    const pending = state.pending && state.pending[0];
+    if (pending && pending.projectId && projects.some((p) => p.id === pending.projectId)) return pending.projectId;
+    const active = projects.find((p) => p.status === 'active');
+    return (active || projects[0]).id;
+  }
+
+  async function load(keepSelection) {
+    if (loading) return;
+    loading = true;
+    try {
+      const next = await call(ctx, t, 'state');
+      if (!next) return;
+      state = next;
+      const map = new Map();
+      if (state.projects && state.projects.length) {
+        const pairs = await Promise.all(state.projects.map(async (p) => [p.id, await quiet(ctx, 'get', [p.id], null)]));
+        for (const [id, detail] of pairs) if (detail) map.set(id, detail);
+      }
+      details = map;
+      const valid = (state.projects || []).some((p) => p.id === selectedId);
+      if (!keepSelection || !valid) selectedId = pickDefaultProject();
+      activity = await quiet(ctx, 'activity', [undefined, 8], []);
+      if (!Array.isArray(activity)) activity = [];
+      render();
+    } finally {
+      loading = false;
+    }
+  }
+
+  function topbar() {
+    const bar = h(ui, 'div', 'ph-topbar');
+    const left = h(ui, 'div', 'ph-sync');
+    left.append(h(ui, 'span', 'ph-dot ph-dot--accent', ''));
+    left.append(h(ui, 'span', 'ph-sync__main', t.localData));
+    let summary = t.noDirsSummary;
+    if (state.managedDirs?.length && !(state.projects?.length)) summary = t.dirsOnly(state.managedDirs.length);
+    else if (state.projects?.length) summary = t.workbenchSummary(state.projects.length, pendingDecisions());
+    left.append(h(ui, 'span', 'ph-sync__sub', summary));
+    const right = h(ui, 'div', 'ph-topbar__actions');
+    if (state.managedDirs?.length && state.projects?.length) {
+      right.append(linkButton(ui, `＋ ${t.newProject}`, () => openProjectForm('create'), 'ph-link--accent'));
+    }
+    right.append(linkButton(ui, `↻ ${t.refresh}`, () => { void load(true); }));
+    append(bar, left, right);
+    return bar;
+  }
+
+  async function addDirectory(inputEl) {
+    const dir = String(inputEl?.value || '').trim();
+    if (!dir) {
+      toast(ctx, t.dirInputHint, 'plain');
       return;
     }
-    if (!list.some((p) => p.id === currentId)) currentId = list[0].id;
-    const select = ui.select({
-      options: list.map((p) => ({ value: p.id, label: `${p.name} (${p.status})` })),
-      value: currentId,
-      onInput: (value) => {
-        currentId = value;
-        void render();
-      },
+    const res = await call(ctx, t, 'addManagedDir', [dir]);
+    if (!res) return;
+    toast(ctx, t.added, 'plain');
+    await load(false);
+  }
+
+  function onboarding() {
+    const wrap = h(ui, 'div', 'ph-onboard');
+    const intro = h(ui, 'div', 'ph-intro');
+    intro.append(h(ui, 'div', 'ph-kicker', t.firstUse));
+    intro.append(h(ui, 'h1', 'ph-h1', t.onboardTitle));
+    intro.append(h(ui, 'p', 'ph-lead', t.onboardDesc));
+    wrap.append(intro);
+
+    const setup = h(ui, 'section', 'ph-setup');
+    const nav = h(ui, 'div', 'ph-stepnav');
+    nav.append(h(ui, 'span', 'ph-pill ph-pill--plain', t.stepOf(1, 4)));
+    const ticks = h(ui, 'div', 'ph-stepticks');
+    for (let i = 0; i < 4; i += 1) ticks.append(h(ui, 'span', `ph-steptick ${i === 0 ? 'is-on' : ''}`, ''));
+    nav.append(ticks);
+    setup.append(nav);
+    setup.append(h(ui, 'h2', 'ph-h2', t.step1));
+    setup.append(h(ui, 'p', 'ph-copy', t.step1Desc));
+
+    const boundary = h(ui, 'div', 'ph-boundary');
+    const allow = h(ui, 'div', 'ph-boundary__allow');
+    const allowIcon = h(ui, 'span', 'ph-foldericon', '▢');
+    const allowText = h(ui, 'div', 'ph-boundary__text');
+    allowText.append(h(ui, 'div', 'ph-micro', t.onlyThisDir));
+    allowText.append(h(ui, 'div', 'ph-mono ph-boundary__path', t.dirPlaceholder + '\\*'));
+    const allowState = h(ui, 'span', 'ph-state ph-state--ok', t.readWrite);
+    append(allow, allowIcon, allowText, allowState);
+    const lock = h(ui, 'span', 'ph-boundary__lock', '⌁');
+    const block = h(ui, 'div', 'ph-boundary__block');
+    block.append(h(ui, 'span', 'ph-ban', '⊘'));
+    const blockText = h(ui, 'div', 'ph-boundary__text');
+    blockText.append(h(ui, 'div', 'ph-micro', t.otherPlaces));
+    blockText.append(h(ui, 'div', 'ph-boundary__blocked', t.noReadWrite));
+    block.append(blockText);
+    append(boundary, allow, lock, block);
+    setup.append(boundary);
+
+    const row = h(ui, 'div', 'ph-row ph-row--wrap');
+    const inputWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
+    inputWrap.append(h(ui, 'span', 'ph-inputwrap__icon', '▢'));
+    const dirInput = textInput(ui, '', t.dirPlaceholder, 'ph-input--bare ph-mono');
+    inputWrap.append(dirInput);
+    const pickBtn = button(ctx, t.chooseDir, 'ph-btn ph-btn--outline', async () => { await pickInto(dirInput); });
+    const addBtn = button(ctx, t.addDir, 'ph-btn ph-btn--primary', async () => { await addDirectory(dirInput); });
+    dirInput.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void addDirectory(dirInput); });
+    append(row, inputWrap, pickBtn, addBtn);
+    setup.append(row);
+    const hint = h(ui, 'div', 'ph-hintline');
+    hint.append(h(ui, 'span', 'ph-hinticon', 'ⓘ'), h(ui, 'span', null, t.dirInputHint));
+    setup.append(hint);
+
+    const preview = h(ui, 'div', 'ph-afteradd');
+    const pi = h(ui, 'span', 'ph-foldericon ph-foldericon--soft', '▢');
+    const pt = h(ui, 'div', 'ph-afteradd__text');
+    pt.append(h(ui, 'div', 'ph-micro', t.afterAdd), h(ui, 'div', 'ph-afteradd__line', t.afterAddPreview));
+    preview.append(pi, pt, h(ui, 'span', 'ph-arrow', '→'));
+    setup.append(preview);
+    wrap.append(setup);
+
+    const after = h(ui, 'section', 'ph-after');
+    const ah = h(ui, 'div', 'ph-sechead');
+    ah.append(h(ui, 'div', 'ph-sechead__left', t.afterTitle), h(ui, 'div', 'ph-sechead__right', t.moreSteps));
+    after.append(ah);
+    const cols = h(ui, 'div', 'ph-aftercols');
+    t.nextSteps.forEach(([title, desc], i) => {
+      const col = h(ui, 'div', 'ph-aftercol');
+      col.append(h(ui, 'span', 'ph-stepbox', String(i + 2)));
+      const txt = h(ui, 'div', 'ph-aftercol__text');
+      txt.append(h(ui, 'div', 'ph-aftercol__title', title), h(ui, 'div', 'ph-aftercol__desc', desc));
+      col.append(txt);
+      cols.append(col);
     });
-    toolbar.replaceChildren(select);
-  };
+    after.append(cols);
+    wrap.append(after);
 
-  const renderHeader = (project) => {
-    const s = ui.sheet({ title: project.name, desc: project.rootDir });
-    s.body.append(
-      ui.kv([
-        { k: t.revision, v: String(project.revision) },
-        { k: t.colUpdated, v: ui.fmt.clock(project.updatedAt) },
-      ]),
-    );
-    const summary = ui.textarea({ value: project.summary, rows: 2, placeholder: t.summaryPh });
-    const status = ui.segmented(
-      ['idea', 'proposal', 'active', 'paused', 'done', 'archived'].map((v) => ({ value: v, label: v })),
-      { value: project.status, size: 'sm' },
-    );
-    const msg = ui.msgline();
-    s.body.append(ui.field(t.summary, summary), ui.field(t.status, status.el), ui.actions());
-    s.body.lastChild.append(
-      button(
-        ui,
-        t.save,
-        async () => {
-          const next = await call(ctx, t, 'update', [
-            project.id,
-            { summary: summary.value, status: status.value },
-            project.revision,
-          ]);
-          if (next) {
-            msg.textContent = t.saved;
-            await render();
-          }
-        },
-        'primary',
-      ),
-      button(ui, t.exportProject, async () => {
-        const res = await call(ctx, t, 'export', [project.id]);
-        if (res) ui.toast(t.exportDone);
-      }),
-    );
-    s.body.append(msg);
-
-    const importPath = ui.input({ placeholder: t.importPath });
-    s.body.append(ui.field(t.importPath, importPath), ui.actions());
-    s.body.lastChild.append(
-      button(
-        ui,
-        t.importProject,
-        async () => {
-          const ok = await ui.confirm({ title: t.importProject, body: t.importProject, danger: true });
-          if (!ok) return;
-          const res = await call(ctx, t, 'import', [project.id, importPath.value]);
-          if (res) {
-            ui.toast(t.importDone);
-            await render();
-          }
-        },
-        'danger',
-      ),
-    );
-    return s.el;
-  };
-
-  const renderSteps = (project) => {
-    const s = fold(ui, content, t.steps);
-    const tbl = table(ui, ['#', t.stepTitle, t.status]);
-    for (const step of [...project.steps].sort((a, b) => a.order - b.order)) {
-      const statusSelect = ui.select({
-        options: ['todo', 'doing', 'blocked', 'done'],
-        value: step.status,
-        onInput: async (value) => {
-          await call(ctx, t, 'updateStep', [project.id, step.id, { status: value }]);
-          await render();
-        },
-      });
-      tbl.addRow([String(step.order), step.title, statusSelect]);
+    const trust = h(ui, 'div', 'ph-trust');
+    for (const [title, desc] of t.trust) {
+      const item = h(ui, 'div', 'ph-trust__item');
+      item.append(h(ui, 'span', 'ph-trust__icon', '✓'));
+      const txt = h(ui, 'div', 'ph-trust__text');
+      txt.append(h(ui, 'div', 'ph-trust__title', title), h(ui, 'div', 'ph-trust__desc', desc));
+      item.append(txt);
+      trust.append(item);
     }
-    const title = ui.input({ placeholder: t.stepTitle });
-    const addRow = div(ui);
-    addRow.append(title, button(ui, t.addStep, async () => {
-      if (!title.value.trim()) return;
-      await call(ctx, t, 'addStep', [project.id, title.value]);
-      await render();
-    }));
-    s.body.append(tbl.el, addRow);
-    return s.el;
-  };
+    wrap.append(trust);
+    return wrap;
+  }
 
-  const renderTodos = (project) => {
-    const s = fold(ui, content, `${t.tasks} (${project.todos.filter((x) => x.status !== 'done').length}/${project.todos.length})`);
-    const seg = ui.segmented(
-      ['all', 'todo', 'doing', 'blocked', 'review', 'done'].map((v) => ({ value: v, label: v === 'all' ? t.filterAll : v })),
-      {
-        value: filter,
-        size: 'sm',
-        onSelect: (value) => {
-          filter = value;
-          void render();
-        },
-      },
-    );
-    const tbl = table(ui, [t.todoTitle, t.status, t.priority, t.step]);
-    const list = project.todos.filter((x) => filter === 'all' || x.status === filter).slice(0, 100);
-    for (const todo of list) {
-      const done = ui.checkbox('', {
-        checked: todo.status === 'done',
-        onChange: async (checked) => {
-          if (checked) await call(ctx, t, 'completeTodo', [project.id, todo.id]);
-          await render();
-        },
-      });
-      const step = project.steps.find((x) => x.id === todo.stepId);
-      tbl.addRow([done.el, `${todo.title}`, pill(ui, todo.status), todo.priority, step ? step.title : t.none]);
-      if (todo.status !== 'done' && todo.status !== 'doing') {
-        const row = tbl.body.lastChild;
-        row.lastChild.append(
-          button(ui, t.markDoing, async () => {
-            await call(ctx, t, 'updateTodo', [project.id, todo.id, { status: 'doing' }]);
-            await render();
-          }),
-        );
-      }
+  function openInfoModal(title, lines) {
+    const m = showModal(title);
+    const box = h(ui, 'div', 'ph-stack');
+    for (const line of lines) box.append(h(ui, 'p', 'ph-copy', line));
+    m.body.append(box);
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--primary', () => m.close())));
+  }
+
+  function projectFormBody(m, mode, onDone) {
+    m.body.replaceChildren();
+    m.foot.replaceChildren();
+    const active = mode || 'create';
+    const tabs = h(ui, 'div', 'ph-tabs');
+    const tabCreate = button(ctx, t.formNewLabel, `ph-tab ${active === 'create' ? 'is-on' : ''}`.trim(), () => projectFormBody(m, 'create', onDone));
+    const tabJoin = button(ctx, t.joinLabel, `ph-tab ${active === 'join' ? 'is-on' : ''}`.trim(), () => projectFormBody(m, 'join', onDone));
+    append(tabs, tabCreate, tabJoin);
+    m.body.append(tabs);
+    const grid = h(ui, 'div', 'ph-formgrid');
+    const actions = h(ui, 'div', 'ph-formactions');
+    if (active === 'create') {
+      const name = textInput(ui, '', t.projectNamePh);
+      const parent = selectInput(ui, (state.managedDirs || []).map((d) => ({ value: d, label: d })), (state.managedDirs || [])[0] || '', '');
+      const folder = textInput(ui, '', t.folderPh);
+      const summary = textInput(ui, '', t.summaryPh);
+      append(grid,
+        field(ui, t.projectNameLabel, name),
+        field(ui, t.parentLabel, parent),
+        field(ui, t.folderLabel, folder),
+        field(ui, t.summaryLabel, summary));
+      m.body.append(grid);
+      const submit = async () => {
+        const n = name.value.trim();
+        if (!n) { toast(ctx, t.projectNamePh, 'plain'); return; }
+        const created = await call(ctx, t, 'create', [{ name: n, summary: summary.value, parentDir: parent.value, folder: folder.value }]);
+        if (!created) return;
+        toast(ctx, t.created, 'plain');
+        m.close();
+        if (onDone) onDone(created);
+      };
+      name.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void submit(); });
+      actions.append(button(ctx, t.createBtn, 'ph-btn ph-btn--primary', submit), cancelButton(ctx, m, t));
+      m.body.append(actions);
+      return;
     }
-    const title = ui.input({ placeholder: t.todoTitle });
-    const priority = ui.select({ options: ['low', 'normal', 'high', 'urgent'], value: 'normal' });
-    const step = ui.select({
-      options: [{ value: '', label: t.none }, ...project.steps.map((x) => ({ value: x.id, label: x.title }))],
+    const name = textInput(ui, '', t.projectNamePh);
+    const rootWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
+    const root = textInput(ui, '', t.rootPh, 'ph-input--bare ph-mono');
+    rootWrap.append(h(ui, 'span', 'ph-inputwrap__icon', '▢'), root);
+    const pick = button(ctx, t.chooseDir, 'ph-btn ph-btn--outline', async () => { await pickInto(root); });
+    const summary = textInput(ui, '', t.summaryPh);
+    append(grid, field(ui, t.projectNameLabel, name), field(ui, t.joinLabel + ' · ' + t.rootLabel, append(h(ui, 'div', 'ph-row'), rootWrap, pick)), field(ui, t.summaryLabel, summary));
+    m.body.append(grid);
+    const submit = async () => {
+      const n = name.value.trim();
+      const r = root.value.trim();
+      if (!n || !r) { toast(ctx, t.rootPh, 'plain'); return; }
+      const joined = await call(ctx, t, 'join', [{ name: n, rootDir: r, summary: summary.value }]);
+      if (!joined) return;
+      toast(ctx, t.joined, 'plain');
+      m.close();
+      if (onDone) onDone(joined);
+    };
+    actions.append(button(ctx, t.joinBtn, 'ph-btn ph-btn--primary', submit), cancelButton(ctx, m, t));
+    m.body.append(actions);
+  }
+
+  function openProjectForm(mode) {
+    const m = showModal(t.newProject, { wide: true });
+    projectFormBody(m, mode || 'create', (project) => { selectedId = project && project.id ? project.id : selectedId; void load(false); });
+  }
+
+  function openActivityModal() {
+    const m = showModal(t.activityModalTitle);
+    const body = h(ui, 'div', 'ph-list');
+    m.body.append(body);
+    body.append(h(ui, 'div', 'ph-placeholder', '…'));
+    void quiet(ctx, 'activity', [undefined, 100], []).then((events) => {
+      body.replaceChildren();
+      if (!Array.isArray(events) || !events.length) body.append(h(ui, 'div', 'ph-placeholder', t.noActivity));
+      else for (const e of events) body.append(auditRow(ctx, t, e, true));
     });
-    const addRow = div(ui);
-    addRow.append(title, priority, step, button(ui, t.addTodo, async () => {
-      if (!title.value.trim()) return;
-      await call(ctx, t, 'addTodo', [project.id, title.value, step.value, priority.value]);
-      await render();
-    }));
-    s.body.append(seg.el, tbl.el, addRow);
-    return s.el;
-  };
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
 
-  const renderProposals = (project) => {
-    const s = fold(ui, content, `${t.proposals} (${project.proposals.length})`);
-    for (const proposal of project.proposals) {
-      const card = ui.foldSheet(`proposal-${proposal.id}`, { title: `${proposal.title} · ${proposal.status}`, defaultOpen: false });
-      const body = ui.textarea({ value: proposal.body, rows: 4, placeholder: t.proposalBody });
-      const reason = ui.input({ placeholder: t.decisionReason });
-      card.body.append(ui.field(t.proposalBody, body), ui.actions());
-      card.body.lastChild.append(
-        button(ui, t.save, async () => {
-          await call(ctx, t, 'updateProposal', [project.id, proposal.id, { body: body.value }]);
-          await render();
-        }),
-        button(ui, t.submitReview, async () => {
-          await call(ctx, t, 'updateProposal', [project.id, proposal.id, { status: 'review' }]);
-          await render();
-        }),
-        button(ui, t.approve, async () => {
-          const ok = await ui.confirm({ title: t.approve, body: proposal.title });
-          if (!ok) return;
-          await call(ctx, t, 'decideProposal', [project.id, proposal.id, 'approved', reason.value || '面板通过']);
-          await render();
-        }, 'primary'),
-        button(ui, t.reject, async () => {
-          const ok = await ui.confirm({ title: t.reject, body: proposal.title, danger: true });
-          if (!ok) return;
-          await call(ctx, t, 'decideProposal', [project.id, proposal.id, 'rejected', reason.value || '面板驳回']);
-          await render();
-        }, 'danger'),
-      );
-      card.body.append(ui.field(t.decisionReason, reason));
-      if (proposal.decisions.length) {
-        const log = ui.log({ max: 20 });
-        for (const d of proposal.decisions) log.append(`${d.at} [${d.actor}] ${d.outcome}: ${d.summary}`);
-        card.body.append(log.el);
+  function openRunModal(run) {
+    const harness = (state.harnesses || []).find((x) => x.id === run.harnessId);
+    const project = (state.projects || []).find((p) => p.id === run.projectId);
+    const m = showModal(t.reviewRun, { wide: true });
+    m.body.append(h(ui, 'div', 'ph-modal__kicker', `${harness ? harness.label : run.harnessId} · ${project ? project.name : t.noProjectLabel}`));
+    m.body.append(h(ui, 'h3', 'ph-modal__heading', firstLine(run.prompt, 80) || t.reviewRun));
+    const prompt = h(ui, 'pre', 'ph-pre', run.prompt || '');
+    m.body.append(prompt);
+    const meta = h(ui, 'div', 'ph-meta');
+    meta.append(h(ui, 'span', null, t.requestMeta(actorLabel(t, run.requestedBy), fmtClock(ctx, run.createdAt))));
+    meta.append(h(ui, 'span', null, `${t.workdir} ${project ? project.rootDir : '—'}`));
+    m.body.append(meta);
+    const gate = h(ui, 'div', 'ph-gate');
+    gate.append(h(ui, 'div', 'ph-micro', t.gateTitle));
+    const facts = h(ui, 'ul', 'ph-factlist');
+    for (const fact of t.gateFacts) facts.append(h(ui, 'li', null, fact));
+    gate.append(facts);
+    m.body.append(gate);
+    const decide = async (ok) => {
+      const agreed = await confirmAction(ctx, { title: ok ? t.approveRun : t.denyRun, body: ok ? t.confirmApprove(run.id) : t.confirmDeny(run.id), danger: !ok });
+      if (!agreed) return;
+      const res = await call(ctx, t, ok ? 'approve' : 'deny', [run.id]);
+      if (res === undefined) return;
+      toast(ctx, ok ? t.approveRun : t.denyRun, 'plain');
+      closeModal();
+      await load(true);
+    };
+    m.foot.append(modalActions(ui,
+      button(ctx, t.denyRun, 'ph-btn ph-btn--outline', () => decide(false)),
+      button(ctx, t.approveRun, 'ph-btn ph-btn--primary', () => decide(true))));
+  }
+
+  function openProposalReview(project, proposal) {
+    const m = showModal(t.reviewProposal, { wide: true });
+    m.body.append(h(ui, 'div', 'ph-modal__kicker', `${project.name} · ${t.proposalStage}`));
+    m.body.append(h(ui, 'h3', 'ph-modal__heading', proposal.title));
+    m.body.append(h(ui, 'pre', 'ph-pre ph-pre--wrap', proposal.body || t.empty));
+    if (proposal.decisions && proposal.decisions.length) {
+      const d = h(ui, 'div', 'ph-decisions');
+      for (const item of proposal.decisions) d.append(h(ui, 'div', 'ph-decisionrow', `${fmtClock(ctx, item.at)} · ${actorLabel(t, item.actor)} · ${item.outcome} · ${item.summary || ''}`));
+      m.body.append(d);
+    }
+    const reason = textInput(ui, '', t.decisionReason);
+    m.body.append(field(ui, t.decisionReason, reason));
+    const decide = async (outcome) => {
+      const ok = await confirmAction(ctx, {
+        title: outcome === 'approved' ? t.approve : t.reject,
+        body: outcome === 'approved' ? t.confirmApproveProposal(proposal.title) : t.confirmRejectProposal(proposal.title),
+        danger: outcome === 'rejected',
+      });
+      if (!ok) return;
+      const res = await call(ctx, t, 'decideProposal', [project.id, proposal.id, outcome, String(reason.value || '').trim() || (outcome === 'approved' ? t.approveDefault : t.rejectDefault)]);
+      if (res === undefined) return;
+      toast(ctx, outcome === 'approved' ? t.approve : t.reject, 'plain');
+      closeModal();
+      await load(true);
+    };
+    m.foot.append(modalActions(ui,
+      button(ctx, t.reject, 'ph-btn ph-btn--outline', () => decide('rejected')),
+      button(ctx, t.approve, 'ph-btn ph-btn--primary', () => decide('approved'))));
+  }
+
+  function openTaskModal(summary, detail, todo) {
+    const m = showModal(t.taskModalTitle);
+    m.body.append(h(ui, 'div', 'ph-modal__kicker', summary.name));
+    m.body.append(h(ui, 'h3', 'ph-modal__heading', todo.title));
+    const step = sortedSteps(detail).find((s) => s.id === todo.stepId);
+    const meta = h(ui, 'div', 'ph-meta');
+    meta.append(h(ui, 'span', null, `${t.taskStatus}: ${statusLabel(t, 'todo', todo.status)}`));
+    meta.append(h(ui, 'span', null, `${t.taskPriority}: ${statusLabel(t, 'priority', todo.priority)}`));
+    if (step) meta.append(h(ui, 'span', null, step.title));
+    m.body.append(meta);
+    if (todo.detail) m.body.append(h(ui, 'pre', 'ph-pre ph-pre--wrap', todo.detail));
+    const refresh = async () => { closeModal(); await load(true); };
+    const startBtn = todo.status === 'doing' ? null : button(ctx, t.startTask, 'ph-btn ph-btn--outline', async () => {
+      const res = await call(ctx, t, 'updateTodo', [summary.id, todo.id, { status: 'doing' }]);
+      if (res === undefined) return;
+      toast(ctx, t.markDoing, 'plain');
+      await refresh();
+    });
+    const doneBtn = button(ctx, t.completeTask, 'ph-btn ph-btn--primary', async () => {
+      const res = await call(ctx, t, 'completeTodo', [summary.id, todo.id]);
+      if (res === undefined) return;
+      toast(ctx, t.taskCompletedToast, 'plain');
+      await refresh();
+    });
+    append(m.foot, modalActions(ui, startBtn, doneBtn));
+  }
+
+  function openSummaryModal(detailOrSummary) {
+    const isDetail = detailOrSummary && Array.isArray(detailOrSummary.steps);
+    const name = isDetail ? detailOrSummary.name : detailOrSummary.name;
+    const m = showModal(t.projectSummaryTitle);
+    m.body.append(h(ui, 'h3', 'ph-modal__heading', name));
+    m.body.append(h(ui, 'p', 'ph-copy', (detailOrSummary.summary || t.projectSummaryEmpty)));
+    const meta = h(ui, 'div', 'ph-meta');
+    meta.append(h(ui, 'span', null, statusLabel(t, 'project', detailOrSummary.status)));
+    if (detailOrSummary.rootDir) meta.append(h(ui, 'span', 'ph-mono', detailOrSummary.rootDir));
+    m.body.append(meta);
+    if (isDetail) {
+      const stats = h(ui, 'div', 'ph-statrow');
+      const counts = [
+        [t.tasksTitle, (detailOrSummary.todos || []).length],
+        [t.allProposals, (detailOrSummary.proposals || []).length],
+        [t.docsTitle, (detailOrSummary.docs || []).length],
+      ];
+      for (const [label, n] of counts) {
+        const c = h(ui, 'div', 'ph-stat');
+        c.append(h(ui, 'div', 'ph-stat__n', String(n)), h(ui, 'div', 'ph-stat__l', label));
+        stats.append(c);
       }
-      s.body.append(card.el);
+      m.body.append(stats);
     }
-    const title = ui.input({ placeholder: t.proposalTitle });
-    const body = ui.textarea({ rows: 2, placeholder: t.proposalBody });
-    const addRow = div(ui);
-    addRow.append(title, body, button(ui, t.addProposal, async () => {
-      if (!title.value.trim()) return;
-      await call(ctx, t, 'addProposal', [project.id, title.value, body.value]);
-      await render();
-    }));
-    s.body.append(addRow);
-    return s.el;
-  };
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
 
-  const renderDocs = (project) => {
-    const s = fold(ui, content, `${t.docs} (${project.docs.length})`);
-    if (!project.docs.length) {
-      s.body.append(ui.placeholder(t.noDocs));
-      return s.el;
+  function heroForSelected() {
+    const summary = (state.projects || []).find((p) => p.id === selectedId) || state.projects?.[0];
+    const detail = summary ? details.get(summary.id) : null;
+    const pending = state.pending && state.pending[0];
+    if (pending) {
+      const harness = (state.harnesses || []).find((x) => x.id === pending.harnessId);
+      const project = (state.projects || []).find((p) => p.id === pending.projectId);
+      return {
+        stage: t.stages.run,
+        small: t.runKicker(harness ? harness.label : pending.harnessId, project ? project.name : t.noProjectLabel),
+        title: firstLine(pending.prompt, 42) || t.reviewRun,
+        body: t.runBody,
+        cta: t.reviewRun,
+        hint: t.approx2min,
+        run: () => openRunModal(pending),
+        chainTitle: t.chainRunTitle,
+        chain: t.chainRun,
+      };
     }
-    const tbl = table(ui, [t.colName, t.status, '']);
-    for (const doc of project.docs) {
-      const actions = div(ui);
-      actions.append(
-        button(ui, t.read, async () => {
-          const res = await call(ctx, t, 'readDoc', [project.id, doc.path]);
-          if (res) ui.drawer(doc.path, res.text);
-        }),
-        button(ui, t.untrack, async () => {
-          await call(ctx, t, 'untrackDoc', [project.id, doc.path]);
-          await render();
-        }),
-      );
-      tbl.addRow([doc.path, pill(ui, doc.tracked ? t.tracked : t.untracked), actions]);
+    const review = detail?.proposals?.find((p) => p.status === 'review');
+    if (review && summary) {
+      return {
+        stage: t.stages.proposal, small: t.reviewKicker, title: review.title, body: t.reviewBody,
+        cta: t.startReview, hint: t.approx2min, run: () => openProposalReview(detail, review),
+        chainTitle: t.chainProposalTitle, chain: t.chainProposal,
+      };
     }
-    s.body.append(tbl.el);
-    return s.el;
-  };
+    const todo = detail ? pickOpenTodo(detail) : null;
+    if (todo && summary) {
+      return {
+        stage: t.stages.task,
+        small: todo.status === 'doing' ? t.taskKickerDoing : t.taskKickerNext,
+        title: todo.title,
+        body: t.taskBody(statusLabel(t, 'priority', todo.priority)),
+        cta: t.openTask,
+        hint: statusLabel(t, 'todo', todo.status),
+        run: () => openTaskModal(summary, detail, todo),
+        chainTitle: t.chainTaskTitle,
+        chain: t.chainTask,
+      };
+    }
+    const draft = detail?.proposals?.find((p) => p.status === 'draft');
+    if (draft && summary) {
+      return {
+        stage: t.stages.proposal, small: t.draftKicker, title: draft.title, body: t.draftBody,
+        cta: t.editProposal, hint: t.approx2min, run: () => openDraftFromOverview(summary, draft),
+        chainTitle: t.chainProposalTitle, chain: t.chainProposal,
+      };
+    }
+    if (summary) {
+      return {
+        stage: t.stages.project, small: t.continueKicker, title: summary.name,
+        body: summary.summary || t.continueBody, cta: t.openSummary, hint: statusLabel(t, 'project', summary.status),
+        run: () => openSummaryModal(detail || summary),
+        chainTitle: t.chainProjectTitle, chain: t.chainProject,
+      };
+    }
+    return null;
+  }
 
-  const renderActivity = (project) => {
-    const s = fold(ui, content, t.activity);
-    const log = ui.log({ max: 200, empty: '—' });
-    s.body.append(log.el, ui.actions());
-    s.body.lastChild.append(
-      button(ui, t.refresh, async () => {
-        const events = await call(ctx, t, 'activity', [project.id, 100]);
-        if (!events) return;
-        log.clear();
-        for (const e of events) log.append(`${e.ts} [${e.actor}] ${e.action} ${e.detail || ''} (${e.result})`);
-      }),
-    );
-    return s.el;
-  };
+  function openDraftFromOverview(summary, proposal) {
+    const m = showModal(t.proposalTitleLabel, { wide: true });
+    m.body.append(h(ui, 'div', 'ph-modal__kicker', summary.name));
+    const title = textInput(ui, proposal.title || '', t.proposalTitleLabel);
+    const body = textArea(ui, proposal.body || '', t.proposalBodyLabel, '', 6);
+    m.body.append(h(ui, 'h3', 'ph-modal__heading', t.editProposal));
+    m.body.append(field(ui, t.proposalTitleLabel, title), field(ui, t.proposalBodyLabel, body));
+    const save = async (status) => {
+      const payload = { title: title.value.trim() || proposal.title, body: body.value };
+      if (status) payload.status = status;
+      const res = await call(ctx, t, 'updateProposal', [summary.id, proposal.id, payload]);
+      if (res === undefined) return;
+      toast(ctx, status === 'review' ? t.submitReview : t.saved, 'plain');
+      closeModal();
+      await load(true);
+    };
+    m.foot.append(modalActions(ui,
+      button(ctx, t.saveDraft, 'ph-btn ph-btn--outline', () => save()),
+      button(ctx, t.submitReview, 'ph-btn ph-btn--primary', () => save('review'))));
+  }
 
-  const render = async () => {
-    await refreshOptions();
-    if (!currentId) return;
-    const project = await call(ctx, t, 'get', [currentId]);
-    if (!project) return;
-    content.replaceChildren();
-    content.append(renderHeader(project));
-    content.append(renderSteps(project));
-    content.append(renderTodos(project));
-    content.append(renderProposals(project));
-    content.append(renderDocs(project));
-    content.append(renderActivity(project));
-  };
+  function hero() {
+    const a = heroForSelected();
+    if (!a) return h(ui, 'div');
+    const el = h(ui, 'section', 'ph-hero');
+    const main = h(ui, 'div', 'ph-hero__main');
+    const top = h(ui, 'div', 'ph-hero__top');
+    const eyebrow = h(ui, 'div', 'ph-eyebrow');
+    eyebrow.append(h(ui, 'span', 'ph-orb', ''), h(ui, 'span', null, t.nextStep), h(ui, 'span', 'ph-eyebrow__line', ''), h(ui, 'span', 'ph-eyebrow__stage', a.stage));
+    const title = h(ui, 'div', 'ph-hero__title');
+    title.append(h(ui, 'div', 'ph-hero__small', a.small), h(ui, 'div', 'ph-hero__big', a.title));
+    const body = h(ui, 'div', 'ph-hero__body', a.body);
+    append(top, eyebrow, title, body);
+    const actions = h(ui, 'div', 'ph-hero__actions');
+    const cta = button(ctx, a.cta, 'ph-btn ph-btn--mint ph-btn--lg', async () => { await a.run(); });
+    const hint = h(ui, 'span', 'ph-hero__hint', a.hint);
+    append(actions, cta, hint);
+    append(main, top, actions);
+    el.append(main);
+    const chain = h(ui, 'div', 'ph-hero__chain');
+    chain.append(h(ui, 'div', 'ph-chain__label', a.chainTitle));
+    const items = h(ui, 'div', 'ph-chain__items');
+    a.chain.forEach(([label, sub], i) => {
+      const item = h(ui, 'div', 'ph-chain__item');
+      const num = h(ui, 'span', `ph-chain__num ${i === 0 ? 'is-on' : ''}`, String(i + 1));
+      const txt = h(ui, 'div', 'ph-chain__text');
+      txt.append(h(ui, 'div', 'ph-chain__title', label), h(ui, 'div', 'ph-chain__sub', sub));
+      append(item, num, txt);
+      items.append(item);
+      if (i < a.chain.length - 1) items.append(h(ui, 'span', 'ph-chain__arrow', '›'));
+    });
+    chain.append(items);
+    el.append(chain);
+    return el;
+  }
 
-  void render();
+  function projectNext(summary) {
+    const detail = details.get(summary.id);
+    const review = detail?.proposals?.find((p) => p.status === 'review');
+    if (review) return { label: t.reviewShort, run: () => openProposalReview(detail, review) };
+    const run = (state.pending || []).find((r) => r.projectId === summary.id);
+    if (run) return { label: t.runShort, run: () => openRunModal(run) };
+    const todo = detail ? pickOpenTodo(detail) : null;
+    if (todo) return { label: t.taskShort, run: () => openTaskModal(summary, detail, todo) };
+    const draft = detail?.proposals?.find((p) => p.status === 'draft');
+    if (draft) return { label: t.draftShort, run: () => openDraftFromOverview(summary, draft) };
+    return { label: t.summaryShort, run: () => openSummaryModal(detail || summary) };
+  }
+
+  function projectRow(summary) {
+    const detail = details.get(summary.id);
+    const selected = summary.id === selectedId;
+    const row = h(ui, 'div', `ph-projrow ${selected ? 'is-selected' : ''}`.trim());
+    const info = h(ui, 'div', 'ph-projrow__info');
+    const nameRow = h(ui, 'div', 'ph-projrow__name');
+    nameRow.append(h(ui, 'span', 'ph-projrow__title', summary.name), statusBadge(ui, t, 'project', summary.status));
+    const counts = summary.counts || { todosDone: 0, todos: 0 };
+    const meta = h(ui, 'div', 'ph-projrow__meta', `${t.tasksMeta(counts.todosDone, counts.todos)} · ${t.updatedAt(fmtClock(ctx, summary.updatedAt))}`);
+    append(info, nameRow, meta);
+    const rail = h(ui, 'div', 'ph-projrow__rail');
+    rail.append(buildMiniRail(ui, t, detail, summary));
+    const next = projectNext(summary);
+    const nextEl = h(ui, 'div', 'ph-projrow__next');
+    const nextTxt = h(ui, 'div', 'ph-projrow__nexttxt');
+    nextTxt.append(h(ui, 'div', 'ph-micro', t.nextLabel), h(ui, 'div', 'ph-projrow__action', next.label));
+    const arrow = button(ctx, '→', `ph-round ${selected ? 'ph-round--primary' : ''}`.trim(), async () => {
+      selectedId = summary.id;
+      await next.run();
+    }, { stop: true, title: next.label });
+    append(nextEl, nextTxt, arrow);
+    append(row, info, rail, nextEl);
+    row.addEventListener('click', () => {
+      if (selectedId === summary.id) return;
+      selectedId = summary.id;
+      render();
+    });
+    return row;
+  }
+
+  function projectsSection() {
+    const projects = state.projects || [];
+    const open = projects.filter((p) => !['done', 'archived'].includes(p.status));
+    const visible = filter === 'active' ? open : projects;
+    const sec = h(ui, 'section', 'ph-section');
+    const head = h(ui, 'div', 'ph-sechead');
+    const left = h(ui, 'div', 'ph-sechead__left');
+    left.append(h(ui, 'span', 'ph-h3', t.sectionProjects), h(ui, 'span', 'ph-count', String(projects.length)));
+    const tabs = h(ui, 'div', 'ph-filter');
+    const mkTab = (value, label, n) => {
+      const b = button(ctx, `${label} ${n}`, `ph-tab ${filter === value ? 'is-on' : ''}`.trim(), () => { filter = value; render(); });
+      return b;
+    };
+    append(tabs, mkTab('active', t.filterOpen, open.length), mkTab('all', t.filterAll, projects.length));
+    append(head, left, tabs);
+    sec.append(head);
+    const list = h(ui, 'div', 'ph-project-list');
+    if (!visible.length) list.append(h(ui, 'div', 'ph-placeholder', t.noOpenProjects));
+    else for (const p of visible) list.append(projectRow(p));
+    sec.append(list);
+    return sec;
+  }
+
+  function overviewActivity() {
+    const sec = h(ui, 'section', 'ph-activity');
+    const head = h(ui, 'div', 'ph-activity__head');
+    head.append(h(ui, 'div', 'ph-activity__title', t.activityTitle));
+    head.append(linkButton(ui, t.allActivity, () => openActivityModal(), 'ph-link--ok'));
+    sec.append(head);
+    const list = h(ui, 'div', 'ph-activity__list');
+    if (!activity.length) list.append(h(ui, 'div', 'ph-placeholder', t.noActivity));
+    else for (const e of activity.slice(0, 4)) list.append(auditRow(ctx, t, e, true));
+    sec.append(list);
+    return sec;
+  }
+
+  function emptyState() {
+    const wrap = h(ui, 'div', 'ph-empty');
+    const intro = h(ui, 'div', 'ph-intro');
+    intro.append(h(ui, 'h1', 'ph-h1', t.emptyTitle), h(ui, 'p', 'ph-lead', t.emptyDesc));
+    wrap.append(intro);
+
+    const card = h(ui, 'section', 'ph-formcard');
+    const parent0 = (state.managedDirs || [])[0] || '';
+    const head = h(ui, 'div', 'ph-formcard__head');
+    head.append(h(ui, 'span', 'ph-kicker ph-kicker--ok', emptyMode === 'create' ? t.formNewLabel : t.joinLabel));
+    head.append(h(ui, 'h2', 'ph-h2', emptyMode === 'create' ? t.formNewTitle : t.joinTitle));
+    head.append(h(ui, 'p', 'ph-copy', emptyMode === 'create' ? t.formNewDesc(parent0 || t.managedDirs) : t.joinDesc));
+    card.append(head);
+    const grid = h(ui, 'div', 'ph-formgrid');
+    let submit;
+    if (emptyMode === 'create') {
+      const name = textInput(ui, '', t.projectNamePh);
+      const parent = selectInput(ui, (state.managedDirs || []).map((d) => ({ value: d, label: d })), parent0, '');
+      const folder = textInput(ui, '', t.folderPh);
+      const summary = textInput(ui, '', t.summaryPh);
+      append(grid, field(ui, t.projectNameLabel, name), field(ui, t.parentLabel, parent), field(ui, t.folderLabel, folder), field(ui, t.summaryLabel, summary));
+      submit = async () => {
+        const n = name.value.trim();
+        if (!n) { toast(ctx, t.projectNamePh, 'plain'); return; }
+        const res = await call(ctx, t, 'create', [{ name: n, summary: summary.value, parentDir: parent.value, folder: folder.value }]);
+        if (!res) return;
+        toast(ctx, t.created, 'plain');
+        await load(false);
+      };
+      name.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void submit(); });
+    } else {
+      const name = textInput(ui, '', t.projectNamePh);
+      const rootWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
+      const root = textInput(ui, '', t.rootPh, 'ph-input--bare ph-mono');
+      rootWrap.append(h(ui, 'span', 'ph-inputwrap__icon', '▢'), root);
+      const pick = button(ctx, t.chooseDir, 'ph-btn ph-btn--outline', async () => { await pickInto(root); });
+      const rootField = append(h(ui, 'div', 'ph-row'), rootWrap, pick);
+      const summary = textInput(ui, '', t.summaryPh);
+      append(grid, field(ui, t.projectNameLabel, name), field(ui, `${t.joinLabel} · ${t.rootLabel}`, rootField), field(ui, t.summaryLabel, summary));
+      submit = async () => {
+        const n = name.value.trim();
+        const r = root.value.trim();
+        if (!n || !r) { toast(ctx, t.rootPh, 'plain'); return; }
+        const res = await call(ctx, t, 'join', [{ name: n, rootDir: r, summary: summary.value }]);
+        if (!res) return;
+        toast(ctx, t.joined, 'plain');
+        await load(false);
+      };
+    }
+    card.append(grid);
+    const actions = h(ui, 'div', 'ph-formactions');
+    actions.append(button(ctx, emptyMode === 'create' ? t.createBtn : t.joinBtn, 'ph-btn ph-btn--primary', submit));
+    actions.append(h(ui, 'span', 'ph-formactions__hint', emptyMode === 'create' ? t.createHint : t.joinHint));
+    card.append(actions);
+    wrap.append(card);
+
+    const preview = h(ui, 'section', 'ph-preview');
+    const ph = h(ui, 'div', 'ph-preview__head');
+    ph.append(h(ui, 'div', 'ph-preview__title', t.previewTitle), h(ui, 'div', 'ph-preview__desc', t.previewDesc));
+    preview.append(ph);
+    preview.append(buildStaticRail(ui, t.previewSteps, 0));
+    const notes = h(ui, 'div', 'ph-preview__notes');
+    for (const note of t.previewNotes) {
+      const n = h(ui, 'div', 'ph-note');
+      n.append(h(ui, 'span', 'ph-note__check', '✓'), h(ui, 'span', null, note));
+      notes.append(n);
+    }
+    preview.append(notes);
+    wrap.append(preview);
+
+    const alt = h(ui, 'div', 'ph-altrow');
+    const left = h(ui, 'div', 'ph-altrow__left');
+    left.append(h(ui, 'span', null, emptyMode === 'create' ? t.hasFolder : t.hasFolderNew));
+    left.append(linkButton(ui, emptyMode === 'create' ? t.joinLink : t.newLink, () => { emptyMode = emptyMode === 'create' ? 'join' : 'create'; render(); }, 'ph-link--accent'));
+    const right = h(ui, 'div', 'ph-altrow__right');
+    right.append(linkButton(ui, `⚙ ${t.manageDirs}`, () => openInfoModal(t.manageDirs, [L('纳管目录在「设置与安全」页签里管理。', 'Managed folders are managed in the Settings & Safety tab.'), t.dirsDesc])));
+    append(alt, left, right);
+    wrap.append(alt);
+    return wrap;
+  }
+
+  function render() {
+    if (!state) return;
+    const nodes = [topbar()];
+    if (!state.managedDirs || !state.managedDirs.length) nodes.push(onboarding());
+    else if (!state.projects || !state.projects.length) nodes.push(emptyState());
+    else {
+      nodes.push(hero());
+      const heroId = selectedId;
+      void heroId;
+      nodes.push(projectsSection());
+      nodes.push(overviewActivity());
+    }
+    panel.replaceChildren(...nodes.filter(Boolean));
+  }
+
+  void load(false);
 }
 
+
 // ---------------------------------------------------------------------------
-// 委派
+// 项目工作台
 // ---------------------------------------------------------------------------
+
+function buildProjectRail(ctx, t, project, selectedStepId, onSelect) {
+  const ui = ctx.ui;
+  const steps = sortedSteps(project);
+  const rail = h(ui, 'div', 'ph-rail');
+  if (!steps.length) {
+    rail.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', t.noSteps));
+    return rail;
+  }
+  const inner = h(ui, 'div', 'ph-rail__inner');
+  const n = steps.length;
+  const leftPct = 100 / (2 * n);
+  const track = h(ui, 'div', 'ph-rail__track');
+  track.style.left = `${leftPct}%`;
+  track.style.right = `${leftPct}%`;
+  inner.append(track);
+  let currentIdx = steps.findIndex((s) => s.status === 'doing');
+  let lastDone = -1;
+  steps.forEach((s, i) => { if (s.status === 'done') lastDone = i; });
+  const spanTo = currentIdx >= 0 ? currentIdx : Math.max(0, lastDone);
+  const progress = h(ui, 'div', 'ph-rail__progress');
+  progress.style.left = `${leftPct}%`;
+  progress.style.width = `${(spanTo * 100) / n}%`;
+  inner.append(progress);
+  if (currentIdx > 0) {
+    const pulse = h(ui, 'div', 'ph-rail__pulse');
+    pulse.style.left = `${leftPct + ((currentIdx - 1) * 100) / n}%`;
+    pulse.style.width = `${100 / n}%`;
+    inner.append(pulse);
+  }
+  const stations = h(ui, 'div', 'ph-rail__stations');
+  steps.forEach((step, i) => {
+    const active = step.id === selectedStepId;
+    const current = step.status === 'doing';
+    const counts = stepTaskCounts(project, step);
+    const btn = h(ui, 'button', `ph-station ph-station--${step.status} ${active ? 'is-selected' : ''} ${current ? 'is-current' : ''}`.trim());
+    btn.type = 'button';
+    btn.addEventListener('click', () => onSelect(step.id));
+    const nodeWrap = h(ui, 'div', 'ph-station__nodewrap');
+    if (current) nodeWrap.append(h(ui, 'div', 'ph-station__now', t.now));
+    const node = h(ui, 'div', `ph-node ph-node--${step.status}`, step.status === 'done' ? '✓' : '');
+    nodeWrap.append(node);
+    const title = h(ui, 'div', 'ph-station__title', step.title);
+    const metaText = step.status === 'doing' || step.status === 'blocked'
+      ? `${t.stepTasksMeta(counts.done, counts.total)} · ${statusLabel(t, 'step', step.status)}`
+      : t.stepTasksMeta(counts.done, counts.total);
+    const meta = h(ui, 'div', 'ph-station__meta', metaText);
+    append(btn, nodeWrap, title, meta);
+    stations.append(btn);
+  });
+  inner.append(stations);
+  rail.append(inner);
+  return rail;
+}
+
+function mountProject(ctx) {
+  const ui = ctx.ui;
+  const zh = /^zh/i.test(String(ctx.language || ''));
+  const L = (a, b) => (zh ? a : b);
+  const t = makeText(zh);
+  const panel = h(ui, 'div', 'ph-panel');
+  ctx.root.replaceChildren(panel);
+
+  let list = [];
+  let currentId = '';
+  let project = null;
+  let selectedStepId = '';
+  let filter = 'all';
+  let showDone = false;
+  let activity = [];
+  let backups = [];
+  let trash = [];
+  let modal = null;
+  let loading = false;
+
+  const closeModal = () => {
+    if (!modal) return;
+    const m = modal;
+    modal = null;
+    m.close();
+  };
+  const showModal = (title, opts) => {
+    closeModal();
+    const m = openModal(ctx, title, Object.assign({}, opts || {}, { onClose: () => { if (modal === m) modal = null; } }));
+    modal = m;
+    return m;
+  };
+
+  function resetStepSelection() {
+    if (!project) { selectedStepId = ''; return; }
+    const steps = sortedSteps(project);
+    if (steps.some((s) => s.id === selectedStepId)) return;
+    const doing = steps.find((s) => s.status === 'doing');
+    const next = steps.find((s) => s.status !== 'done');
+    selectedStepId = (doing || next || steps[0])?.id || '';
+  }
+
+  async function loadList() {
+    if (loading) return;
+    loading = true;
+    try {
+      const next = await call(ctx, t, 'list');
+      if (!next) return;
+      list = Array.isArray(next) ? next : [];
+      if (!list.length) {
+        currentId = '';
+        project = null;
+        selectedStepId = '';
+        activity = [];
+        backups = [];
+        trash = [];
+        render();
+        return;
+      }
+      if (!list.some((p) => p.id === currentId)) currentId = list[0].id;
+      await loadProjectInner();
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function loadProject() {
+    if (loading) return;
+    if (!currentId) { await loadList(); return; }
+    loading = true;
+    try {
+      await loadProjectInner();
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function loadProjectInner() {
+    const next = await call(ctx, t, 'get', [currentId]);
+    if (!next) { project = null; render(); return; }
+    project = next;
+    resetStepSelection();
+    const results = await Promise.all([
+      quiet(ctx, 'activity', [project.id, 50], []),
+      quiet(ctx, 'listBackups', [], []),
+      quiet(ctx, 'listTrash', [], []),
+    ]);
+    activity = Array.isArray(results[0]) ? results[0] : [];
+    backups = Array.isArray(results[1]) ? results[1].filter((b) => b.projectId === project.id) : [];
+    trash = Array.isArray(results[2]) ? results[2].filter((x) => x.projectId === project.id) : [];
+    render();
+  }
+
+  function steps() { return sortedSteps(project); }
+  function currentStep() { return steps().find((s) => s.id === selectedStepId) || null; }
+
+  function openProjectSettings() {
+    if (!project) return;
+    const m = showModal(t.settingsBtn, { wide: true });
+    const name = textInput(ui, project.name, t.projectNamePh);
+    const summary = textArea(ui, project.summary || '', t.summaryPh, '', 3);
+    const status = selectInput(ui, ['idea', 'proposal', 'active', 'paused', 'done', 'archived'].map((v) => ({ value: v, label: statusLabel(t, 'project', v) })), project.status, '');
+    m.body.append(field(ui, t.projectNameLabel, name), field(ui, t.summaryLabel, summary), field(ui, t.status, status));
+    m.body.append(h(ui, 'div', 'ph-meta', `${t.projectName} · ${fmtClock(ctx, project.updatedAt)} · ${t.revised(project.revision)}`));
+    const save = async () => {
+      const res = await call(ctx, t, 'update', [project.id, { name: name.value.trim() || project.name, summary: summary.value, status: status.value }, project.revision]);
+      if (!res) return;
+      toast(ctx, t.saved, 'plain');
+      closeModal();
+      await loadProject();
+    };
+    m.foot.append(modalActions(ui, button(ctx, t.saveProject, 'ph-btn ph-btn--primary', save), cancelButton(ctx, m, t)));
+
+    const imp = h(ui, 'div', 'ph-subsection');
+    imp.append(h(ui, 'div', 'ph-subsection__title', t.importProject));
+    const impRow = h(ui, 'div', 'ph-row');
+    const path = textInput(ui, '', t.importPath, 'ph-mono ph-grow');
+    const doImport = async () => {
+      const rel = path.value.trim();
+      if (!rel) { toast(ctx, t.importPath, 'plain'); return; }
+      const ok = await confirmAction(ctx, { title: t.importProject, body: t.importProject, danger: true });
+      if (!ok) return;
+      const res = await call(ctx, t, 'import', [project.id, rel]);
+      if (!res) return;
+      toast(ctx, t.importDone, 'plain');
+      closeModal();
+      await loadProject();
+    };
+    append(impRow, path, button(ctx, t.importProject, 'ph-btn ph-btn--danger', doImport));
+    imp.append(impRow);
+    m.body.append(imp);
+  }
+
+  function openAddStep() {
+    if (!project) return;
+    const m = showModal(t.addStepTitle);
+    const title = textInput(ui, '', t.stepTitlePh);
+    m.body.append(field(ui, t.stepTitlePh, title));
+    const submit = async () => {
+      const value = title.value.trim();
+      if (!value) { toast(ctx, t.stepTitlePh, 'plain'); return; }
+      const res = await call(ctx, t, 'addStep', [project.id, value]);
+      if (!res) return;
+      toast(ctx, t.added, 'plain');
+      closeModal();
+      await loadProject();
+    };
+    title.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void submit(); });
+    m.foot.append(modalActions(ui, button(ctx, t.addStep, 'ph-btn ph-btn--primary', submit), cancelButton(ctx, m, t)));
+  }
+
+  function openProposalModal(proposal) {
+    if (!project) return;
+    const isNew = !proposal;
+    const m = showModal(isNew ? t.writeProposal : (proposal.status === 'review' ? t.reviewShort : t.editProposal), { wide: true });
+    const title = textInput(ui, proposal ? proposal.title : '', t.proposalTitleLabel);
+    const body = textArea(ui, proposal ? proposal.body || '' : '', t.proposalBodyLabel, '', 8);
+    const reason = textInput(ui, '', t.decisionReason);
+    m.body.append(field(ui, t.proposalTitleLabel, title), field(ui, t.proposalBodyLabel, body));
+    if (proposal && proposal.decisions && proposal.decisions.length) {
+      const decisions = h(ui, 'div', 'ph-decisions');
+      for (const d of proposal.decisions) decisions.append(h(ui, 'div', 'ph-decisionrow', `${fmtClock(ctx, d.at)} · ${actorLabel(t, d.actor)} · ${d.outcome} · ${d.summary || ''}`));
+      m.body.append(decisions);
+    }
+    if (!isNew) m.body.append(field(ui, t.decisionReason, reason));
+    const busy = async (fn, okText) => {
+      const res = await fn();
+      if (res === undefined) return;
+      toast(ctx, okText, 'plain');
+      closeModal();
+      await loadProject();
+    };
+    if (isNew) {
+      const create = async () => {
+        const n = title.value.trim();
+        if (!n) { toast(ctx, t.proposalTitleLabel, 'plain'); return; }
+        await busy(() => call(ctx, t, 'addProposal', [project.id, n, body.value]), t.created);
+      };
+      m.foot.append(modalActions(ui, button(ctx, t.saveDraft, 'ph-btn ph-btn--primary', create), cancelButton(ctx, m, t)));
+      return;
+    }
+    const save = () => busy(() => call(ctx, t, 'updateProposal', [project.id, proposal.id, { title: title.value.trim() || proposal.title, body: body.value }]), t.saved);
+    const submit = () => busy(() => call(ctx, t, 'updateProposal', [project.id, proposal.id, { title: title.value.trim() || proposal.title, body: body.value, status: 'review' }]), t.submitReview);
+    const decide = async (outcome) => {
+      const ok = await confirmAction(ctx, {
+        title: outcome === 'approved' ? t.approve : t.reject,
+        body: outcome === 'approved' ? t.confirmApproveProposal(proposal.title) : t.confirmRejectProposal(proposal.title),
+        danger: outcome === 'rejected',
+      });
+      if (!ok) return;
+      const why = reason.value.trim() || (outcome === 'approved' ? t.approveDefault : t.rejectDefault);
+      await busy(() => call(ctx, t, 'decideProposal', [project.id, proposal.id, outcome, why]), outcome === 'approved' ? t.approve : t.reject);
+    };
+    m.foot.append(modalActions(ui,
+      button(ctx, t.reject, 'ph-btn ph-btn--outline', () => decide('rejected')),
+      button(ctx, t.approve, 'ph-btn ph-btn--primary', () => decide('approved')),
+      button(ctx, t.saveChanges, 'ph-btn ph-btn--outline', save),
+      button(ctx, t.submitReview, 'ph-btn ph-btn--outline', submit)));
+  }
+
+  function openProposalsList() {
+    if (!project) return;
+    const m = showModal(t.allProposals, { wide: true });
+    const listEl = h(ui, 'div', 'ph-list');
+    const all = [...(project.proposals || [])].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    if (!all.length) listEl.append(h(ui, 'div', 'ph-placeholder', t.noProposalBody));
+    else for (const proposal of all) {
+      const row = h(ui, 'div', 'ph-listrow');
+      const txt = h(ui, 'div', 'ph-listrow__text');
+      txt.append(h(ui, 'div', 'ph-listrow__title', proposal.title), h(ui, 'div', 'ph-listrow__meta', clip(proposal.body || t.empty, 80)));
+      row.append(txt, statusBadge(ui, t, 'proposal', proposal.status), button(ctx, t.open, 'ph-btn ph-btn--outline ph-btn--sm', () => openProposalModal(proposal)));
+      listEl.append(row);
+    }
+    m.body.append(listEl);
+    m.foot.append(modalActions(ui,
+      button(ctx, `＋ ${t.writeProposal}`, 'ph-btn ph-btn--outline', () => openProposalModal(null)),
+      button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
+
+  function openDoc(path) {
+    if (!project) return;
+    const m = showModal(t.docReadTitle, { wide: true });
+    m.body.append(h(ui, 'div', 'ph-mono ph-modal__path', path));
+    const holder = h(ui, 'div', 'ph-stack');
+    holder.append(h(ui, 'div', 'ph-placeholder', '…'));
+    m.body.append(holder);
+    void quiet(ctx, 'readDoc', [project.id, path], null).then((res) => {
+      holder.replaceChildren();
+      if (!res) { holder.append(h(ui, 'div', 'ph-placeholder', t.failed)); return; }
+      const meta = h(ui, 'div', 'ph-meta', `${fmtBytes(ctx, res.bytes)} · SHA-256 ${clip(res.sha256 || '', 12)}`);
+      holder.append(meta, h(ui, 'pre', 'ph-pre ph-pre--wrap', res.text || t.empty));
+    });
+    const untrack = async () => {
+      const ok = await confirmAction(ctx, { title: t.docUntrack, body: path });
+      if (!ok) return;
+      const res = await call(ctx, t, 'untrackDoc', [project.id, path]);
+      if (res === undefined) return;
+      toast(ctx, t.removed, 'plain');
+      closeModal();
+      await loadProject();
+    };
+    m.foot.append(modalActions(ui,
+      button(ctx, t.docUntrack, 'ph-btn ph-btn--outline', untrack),
+      button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
+
+  function openDataModal(kind) {
+    if (!project) return;
+    const titles = { backups: t.backupModalTitle, trash: t.trashModalTitle, activity: t.activityModalTitle };
+    const m = showModal(titles[kind] || t.dataTitle, { wide: true });
+    const holder = h(ui, 'div', 'ph-list');
+    m.body.append(holder);
+    const closeFoot = () => m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+    if (kind === 'activity') {
+      if (!activity.length) holder.append(h(ui, 'div', 'ph-placeholder', t.noActivity));
+      else for (const e of activity) holder.append(auditRow(ctx, t, e, true));
+      closeFoot();
+      return;
+    }
+    if (kind === 'backups') {
+      if (!backups.length) holder.append(h(ui, 'div', 'ph-placeholder', t.noBackups));
+      else for (const b of [...backups].reverse()) {
+        const row = h(ui, 'div', 'ph-listrow');
+        const txt = h(ui, 'div', 'ph-listrow__text');
+        txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', b.originalPath), h(ui, 'div', 'ph-listrow__meta', fmtClock(ctx, b.ts)));
+        const restore = async () => {
+          const ok = await confirmAction(ctx, { title: t.restore, body: t.confirmRestore, danger: true });
+          if (!ok) return;
+          const res = await call(ctx, t, 'restoreBackup', [b.id]);
+          if (res === undefined) return;
+          toast(ctx, t.restore, 'plain');
+          closeModal();
+          await loadProject();
+        };
+        row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
+        holder.append(row);
+      }
+    } else {
+      if (!trash.length) holder.append(h(ui, 'div', 'ph-placeholder', t.noTrash));
+      else for (const item of [...trash].reverse()) {
+        const row = h(ui, 'div', 'ph-listrow');
+        const txt = h(ui, 'div', 'ph-listrow__text');
+        txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', item.originalPath), h(ui, 'div', 'ph-listrow__meta', fmtClock(ctx, item.ts)));
+        const restore = async () => {
+          const res = await call(ctx, t, 'restoreTrash', [item.id]);
+          if (res === undefined) return;
+          toast(ctx, t.restore, 'plain');
+          closeModal();
+          await loadProject();
+        };
+        row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
+        holder.append(row);
+      }
+    }
+    const foot = [];
+    if (kind === 'trash') {
+      const purge = async () => {
+        const ok = await confirmAction(ctx, { title: t.purge, body: t.purgeConfirm, danger: true });
+        if (!ok) return;
+        const res = await call(ctx, t, 'purgeTrash');
+        if (res === undefined) return;
+        toast(ctx, t.removed, 'plain');
+        closeModal();
+        await loadProject();
+      };
+      foot.push(button(ctx, t.purge, 'ph-btn ph-btn--danger', purge));
+    }
+    foot.push(button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close()));
+    m.foot.append(modalActions(ui, ...foot));
+  }
+
+  function decisionCard() {
+    const card = h(ui, 'section', 'ph-card ph-decision');
+    const proposals = [...(project.proposals || [])];
+    const ranked = [
+      ...proposals.filter((p) => p.status === 'review'),
+      ...proposals.filter((p) => p.status === 'draft'),
+      ...proposals.filter((p) => !['review', 'draft'].includes(p.status)),
+    ];
+    const active = ranked[0] || null;
+    if (!active) {
+      card.append(h(ui, 'div', 'ph-decision__kicker', t.noProposalTitle));
+      card.append(h(ui, 'h3', 'ph-decision__title', t.noProposalTitle));
+      card.append(h(ui, 'p', 'ph-copy', t.noProposalBody));
+      const btn = button(ctx, t.writeProposal, 'ph-btn ph-btn--primary ph-btn--block', () => openProposalModal(null));
+      card.append(btn);
+      return card;
+    }
+    const kicker = active.status === 'review' ? t.proposalKickerReview : active.status === 'draft' ? t.proposalKickerDraft : statusLabel(t, 'proposal', active.status);
+    const kick = h(ui, 'div', 'ph-decision__kicker');
+    kick.append(h(ui, 'span', `ph-dot ${active.status === 'review' ? 'ph-dot--warn' : 'ph-dot--dim'}`, ''), h(ui, 'span', null, kicker), h(ui, 'span', 'ph-decision__stage', t.proposalStage));
+    card.append(kick);
+    card.append(h(ui, 'h3', 'ph-decision__title', active.title));
+    card.append(h(ui, 'p', 'ph-copy ph-decision__body', clip(active.body || t.empty, 88)));
+    const ctaLabel = active.status === 'review' ? t.reviewShort : active.status === 'draft' ? t.editProposal : t.open;
+    card.append(button(ctx, `${ctaLabel} →`, 'ph-btn ph-btn--primary ph-btn--block', () => openProposalModal(active)));
+    const note = active.status === 'review' ? t.proposalNoteReview : active.status === 'draft' ? t.proposalNoteDraft : t.proposalNoteDecided;
+    card.append(h(ui, 'div', 'ph-decision__note', note));
+    if (proposals.length > 1) {
+      card.append(linkButton(ui, `${t.allProposals} ${proposals.length}`, () => openProposalsList(), 'ph-decision__all'));
+    }
+    return card;
+  }
+
+  function docsCard() {
+    const card = h(ui, 'section', 'ph-card ph-docs');
+    const tracked = (project.docs || []).filter((d) => d.tracked);
+    const head = h(ui, 'div', 'ph-card__head');
+    const title = h(ui, 'div', 'ph-card__title');
+    title.append(h(ui, 'span', null, t.docsTitle), h(ui, 'span', 'ph-count', String(tracked.length)));
+    head.append(title);
+    card.append(head);
+    card.append(h(ui, 'p', 'ph-copy ph-card__desc', t.docsDesc));
+    const list = h(ui, 'div', 'ph-doclist');
+    if (!tracked.length) list.append(h(ui, 'div', 'ph-placeholder', t.docsEmpty));
+    else {
+      const shown = tracked.slice(0, 3);
+      for (const doc of shown) {
+        const row = h(ui, 'button', 'ph-docrow');
+        row.type = 'button';
+        row.addEventListener('click', () => openDoc(doc.path));
+        row.append(h(ui, 'span', 'ph-docrow__icon', '▤'));
+        const txt = h(ui, 'div', 'ph-docrow__text');
+        txt.append(h(ui, 'div', 'ph-docrow__path ph-mono', doc.path));
+        txt.append(h(ui, 'div', 'ph-docrow__meta', [doc.size ? fmtBytes(ctx, doc.size) : null, doc.lastSeenAt ? fmtClock(ctx, doc.lastSeenAt) : null].filter(Boolean).join(' · ') || t.empty));
+        const state = h(ui, 'span', 'ph-state ph-state--ok', L('监控中', 'Watched'));
+        append(row, txt, state);
+        list.append(row);
+      }
+      if (tracked.length > shown.length) {
+        list.append(linkButton(ui, t.docsMore(tracked.length - shown.length), () => openDocsList(), 'ph-card__more'));
+      }
+    }
+    card.append(list);
+    const foot = h(ui, 'div', 'ph-docfoot');
+    foot.append(linkButton(ui, t.backupsLabel(backups.length), () => openDataModal('backups')));
+    foot.append(linkButton(ui, t.trashLabel(trash.length), () => openDataModal('trash')));
+    foot.append(linkButton(ui, t.activityLabel(activity.length), () => openDataModal('activity'), 'ph-link--ok'));
+    card.append(foot);
+    return card;
+  }
+
+  function openDocsList() {
+    if (!project) return;
+    const m = showModal(t.docsTitle, { wide: true });
+    const holder = h(ui, 'div', 'ph-list');
+    const docs = (project.docs || []).filter((d) => d.tracked);
+    if (!docs.length) holder.append(h(ui, 'div', 'ph-placeholder', t.docsEmpty));
+    else for (const doc of docs) {
+      const row = h(ui, 'div', 'ph-listrow');
+      const txt = h(ui, 'div', 'ph-listrow__text');
+      txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', doc.path), h(ui, 'div', 'ph-listrow__meta', [doc.size ? fmtBytes(ctx, doc.size) : null, doc.lastSeenAt ? fmtClock(ctx, doc.lastSeenAt) : null].filter(Boolean).join(' · ')));
+      row.append(txt, button(ctx, t.open, 'ph-btn ph-btn--outline ph-btn--sm', () => openDoc(doc.path)));
+      holder.append(row);
+    }
+    m.body.append(holder);
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
+
+  function tasksCard() {
+    const card = h(ui, 'section', 'ph-card ph-tasks');
+    const step = currentStep();
+    const all = step ? (project.todos || []).filter((x) => x.stepId === step.id) : [];
+    const doing = all.filter((x) => x.status === 'doing').length;
+    const todo = all.filter((x) => x.status === 'todo').length;
+    const head = h(ui, 'div', 'ph-card__head');
+    const left = h(ui, 'div', 'ph-card__title');
+    left.append(h(ui, 'span', null, t.tasksTitle));
+    if (step) left.append(h(ui, 'span', 'ph-inline-step', step.title));
+    const right = h(ui, 'div', 'ph-card__tools');
+    right.append(h(ui, 'span', 'ph-card__meta', t.taskStats(doing, todo)));
+    const filterOptions = ['all', 'todo', 'doing', 'blocked', 'review', 'done'].map((v) => ({ value: v, label: v === 'all' ? t.filterAll : statusLabel(t, 'todo', v) }));
+    right.append(selectInput(ui, filterOptions, filter, 'ph-select--sm', (value) => { filter = value; showDone = value === 'done'; render(); }));
+    append(head, left, right);
+    card.append(head);
+
+    const list = h(ui, 'div', 'ph-tasklist');
+    if (!step) {
+      list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', t.noSteps));
+    } else {
+      const doneItems = all.filter((x) => x.status === 'done');
+      let visible = all;
+      if (filter === 'all') visible = showDone ? all : all.filter((x) => x.status !== 'done');
+      else visible = all.filter((x) => x.status === filter);
+      if (!visible.length) list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', filter === 'all' ? t.emptyStepTasks : t.emptyFilterTasks));
+      for (const task of visible) {
+        const row = h(ui, 'div', `ph-task ${task.status === 'doing' ? 'is-doing' : ''}`.trim());
+        const check = h(ui, 'button', `ph-check ${task.status === 'done' ? 'is-done' : task.status === 'doing' ? 'is-doing' : ''}`.trim(), task.status === 'done' ? '✓' : task.status === 'doing' ? '▪' : '');
+        check.type = 'button';
+        check.addEventListener('click', async () => {
+          if (task.status === 'done') return;
+          const res = await call(ctx, t, 'completeTodo', [project.id, task.id]);
+          if (res === undefined) return;
+          toast(ctx, t.taskCompletedToast, 'plain');
+          await loadProject();
+        });
+        const txt = h(ui, 'div', 'ph-task__text');
+        txt.append(h(ui, 'div', 'ph-task__title', task.title));
+        txt.append(h(ui, 'div', 'ph-task__meta', t.taskMeta(actorLabel(t, task.source), statusLabel(t, 'priority', task.priority))));
+        row.append(check, txt);
+        if (task.status === 'done') {
+          row.append(badge(ui, statusLabel(t, 'todo', 'done'), 'accent'));
+        } else if (task.status === 'doing') {
+          row.append(badge(ui, statusLabel(t, 'todo', 'doing'), 'accent'));
+        } else {
+          const start = button(ctx, `▷ ${t.startTask}`, 'ph-btn ph-btn--outline ph-btn--sm', async () => {
+            const res = await call(ctx, t, 'updateTodo', [project.id, task.id, { status: 'doing' }]);
+            if (res === undefined) return;
+            await loadProject();
+          });
+          row.append(start);
+        }
+        list.append(row);
+      }
+      if (filter === 'all' && doneItems.length) {
+        const toggle = h(ui, 'button', 'ph-done-toggle');
+        toggle.type = 'button';
+        toggle.addEventListener('click', () => { showDone = !showDone; render(); });
+        toggle.append(h(ui, 'span', null, showDone ? '▾' : '▸'), h(ui, 'span', 'ph-done-toggle__title', showDone ? t.doneExpanded : t.doneCollapsed(doneItems.length)), h(ui, 'span', 'ph-done-toggle__text', clip(doneItems[0].title, 28)));
+        list.append(toggle);
+      }
+    }
+    card.append(list);
+
+    const addRow = h(ui, 'div', 'ph-addtask');
+    addRow.append(h(ui, 'span', 'ph-addtask__plus', '＋'));
+    const addInput = textInput(ui, '', t.addTodoPh, 'ph-input--bare ph-grow');
+    const priority = selectInput(ui, ['low', 'normal', 'high', 'urgent'].map((v) => ({ value: v, label: statusLabel(t, 'priority', v) })), 'normal', 'ph-select--sm');
+    const doAdd = async () => {
+      const title = addInput.value.trim();
+      if (!title) { toast(ctx, t.addTodoPh, 'plain'); return; }
+      const res = await call(ctx, t, 'addTodo', [project.id, title, selectedStepId || '', priority.value]);
+      if (res === undefined) return;
+      await loadProject();
+    };
+    addInput.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void doAdd(); });
+    addRow.append(addInput, priority, button(ctx, t.add, 'ph-btn ph-btn--ghost ph-btn--sm', doAdd));
+    card.append(addRow);
+    return card;
+  }
+
+  function activityCard() {
+    const card = h(ui, 'section', 'ph-activity ph-activity--card');
+    const head = h(ui, 'div', 'ph-activity__head');
+    head.append(h(ui, 'div', 'ph-activity__title', t.activityTitle), linkButton(ui, t.allActivity, () => openDataModal('activity'), 'ph-link--ok'));
+    card.append(head);
+    const list = h(ui, 'div', 'ph-activity__list');
+    if (!activity.length) list.append(h(ui, 'div', 'ph-placeholder', t.noActivity));
+    else for (const e of activity.slice(0, 4)) list.append(auditRow(ctx, t, e, true));
+    card.append(list);
+    return card;
+  }
+
+  function exportProject() {
+    if (!project) return;
+    void call(ctx, t, 'export', [project.id]).then((res) => {
+      if (res) toast(ctx, t.exportDone, 'plain');
+    });
+  }
+
+  function render() {
+    if (!list.length) {
+      const wrap = h(ui, 'div', 'ph-emptybox ph-emptybox--standalone');
+      wrap.append(h(ui, 'div', 'ph-emptybox__title', L('还没有项目', 'No projects yet')), h(ui, 'div', 'ph-emptybox__body', L('先在「总览」页签新建或加入一个项目。', 'Create or join a project from the Overview tab first.')));
+      panel.replaceChildren(wrap);
+      return;
+    }
+    if (!project) {
+      panel.replaceChildren(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', '…'));
+      return;
+    }
+    const head = h(ui, 'div', 'ph-panelhead');
+    const left = h(ui, 'div', 'ph-panelhead__left');
+    const mark = h(ui, 'div', 'ph-mark', '▢');
+    const titleWrap = h(ui, 'div', 'ph-panelhead__titles');
+    const titleRow = h(ui, 'div', 'ph-panelhead__titlerow');
+    titleRow.append(h(ui, 'h1', 'ph-h1 ph-h1--project', project.name), statusBadge(ui, t, 'project', project.status));
+    const meta = h(ui, 'div', 'ph-panelhead__meta');
+    meta.append(h(ui, 'span', 'ph-mono', project.rootDir), h(ui, 'span', 'ph-sep', ''), h(ui, 'span', null, t.revised(project.revision)));
+    append(titleWrap, titleRow, meta);
+    append(left, mark, titleWrap);
+    const actions = h(ui, 'div', 'ph-panelhead__actions');
+    const switcher = selectInput(ui, list.map((p) => ({ value: p.id, label: p.name })), currentId, 'ph-select--switch', (value) => { currentId = value; selectedStepId = ''; filter = 'all'; showDone = false; void loadProject(); });
+    switcher.title = t.switchProject;
+    actions.append(
+      switcher,
+      button(ctx, t.settingsBtn, 'ph-btn ph-btn--outline', openProjectSettings),
+      button(ctx, `↗ ${t.exportProject}`, 'ph-btn ph-btn--outline', exportProject),
+    );
+    append(head, left, actions);
+    panel.append(head);
+
+    const stepsList = steps();
+    const doneSteps = stepsList.filter((s) => s.status === 'done').length;
+    const pct = stepsList.length ? Math.round((doneSteps / stepsList.length) * 100) : 0;
+    const band = h(ui, 'section', 'ph-band');
+    const bHead = h(ui, 'div', 'ph-band__head');
+    const bL = h(ui, 'div', 'ph-band__left');
+    bL.append(h(ui, 'span', 'ph-band__icon', '↝'), h(ui, 'span', 'ph-band__title', t.routeTitle), h(ui, 'span', 'ph-band__hint', t.routeHint));
+    const bR = h(ui, 'div', 'ph-band__right');
+    bR.append(h(ui, 'span', 'ph-band__progress', t.routeProgress(doneSteps, stepsList.length, pct)));
+    bR.append(meter(ui, pct, 'ph-meter--sm'));
+    bR.append(button(ctx, `＋ ${t.addStep}`, 'ph-btn ph-btn--ghost ph-btn--sm', openAddStep));
+    append(bHead, bL, bR);
+    band.append(bHead);
+    band.append(buildProjectRail(ctx, t, project, selectedStepId, (id) => { selectedStepId = id; filter = 'all'; showDone = false; render(); }));
+    panel.append(band);
+
+    const cols = h(ui, 'div', 'ph-cols');
+    const mainCol = h(ui, 'div', 'ph-col ph-col--main');
+    append(mainCol, tasksCard(), activityCard());
+    const sideCol = h(ui, 'div', 'ph-col ph-col--side');
+    append(sideCol, decisionCard(), docsCard());
+    append(cols, mainCol, sideCol);
+    panel.append(cols);
+
+    const foot = h(ui, 'div', 'ph-panelfoot');
+    foot.append(h(ui, 'span', 'ph-panelfoot__left', L('数据保存在本机；覆盖前自动备份。', 'Data stays on this machine and is backed up before overwrite.')));
+    foot.append(h(ui, 'span', 'ph-panelfoot__right ph-mono', `${fmtClock(ctx, project.updatedAt)} · ${t.revised(project.revision)}`));
+    panel.append(foot);
+  }
+
+  void loadList();
+}
+
+
+// ---------------------------------------------------------------------------
+// 委派与审批
+// ---------------------------------------------------------------------------
+
+function durationText(run) {
+  if (!run.startedAt || !run.endedAt) return '';
+  const ms = new Date(run.endedAt).getTime() - new Date(run.startedAt).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
+}
 
 function mountDelegate(ctx) {
-  const t = pick(ctx.language);
   const ui = ctx.ui;
-  const root = ctx.root;
-  root.append(h(ui, 'h2', null, t.delegate));
-  const body = div(ui);
-  root.append(body);
+  const zh = /^zh/i.test(String(ctx.language || ''));
+  const L = (a, b) => (zh ? a : b);
+  const t = makeText(zh);
+  const panel = h(ui, 'div', 'ph-panel');
+  ctx.root.replaceChildren(panel);
 
-  const render = async () => {
-    const state = await call(ctx, t, 'state');
-    if (!state) return;
-    body.replaceChildren();
+  let state = null;
+  let modal = null;
 
-    const pendingSection = section(ui, body, `${t.pending} (${state.pending.length})`);
-    if (!state.pending.length) pendingSection.append(ui.placeholder(t.noPending));
-    else {
-      const tbl = table(ui, [t.harnessId, t.prompt, '']);
-      for (const run of state.pending) {
-        const actions = div(ui);
-        actions.append(
-          button(ui, t.approveRun, async () => {
-            const ok = await ui.confirm({ title: t.approveRun, body: t.confirmApprove(run.id) });
-            if (!ok) return;
-            await call(ctx, t, 'approve', [run.id]);
-            await render();
-          }, 'primary'),
-          button(ui, t.denyRun, async () => {
-            const ok = await ui.confirm({ title: t.denyRun, body: t.confirmDeny(run.id), danger: true });
-            if (!ok) return;
-            await call(ctx, t, 'deny', [run.id]);
-            await render();
-          }, 'danger'),
-        );
-        tbl.addRow([run.harnessId, run.prompt.slice(0, 160), actions]);
-      }
-      pendingSection.append(tbl.el);
-    }
-
-    const harnessSection = section(ui, body, t.harnesses);
-    if (!state.harnesses.length) harnessSection.append(ui.placeholder(t.noHarnesses));
-    else {
-      const tbl = table(ui, [t.harnessId, t.harnessLabel, t.command, t.cwdMode]);
-      for (const h of state.harnesses) tbl.addRow([h.id, h.label, h.command, h.cwd === 'managed' ? t.cwdManaged : t.cwdProject]);
-      harnessSection.append(tbl.el);
-    }
-
-    const runsSection = section(ui, body, t.runs);
-    const tbl = table(ui, [t.harnessId, t.colStatus, t.colUpdated, '']);
-    for (const run of state.runs) {
-      const actions = div(ui);
-      if (['pending-approval', 'running'].includes(run.status)) {
-        actions.append(
-          button(ui, t.cancelRun, async () => {
-            await call(ctx, t, 'cancel', [run.id]);
-            await render();
-          }, 'danger'),
-        );
-      }
-      actions.append(
-        button(ui, t.output, async () => {
-          const text = await call(ctx, t, 'output', [run.id]);
-          if (text !== undefined) ui.drawer(`${run.harnessId} · ${run.id}`, String(text));
-        }),
-      );
-      tbl.addRow([run.harnessId, pill(ui, run.status), ui.fmt.clock(run.createdAt), actions]);
-    }
-    runsSection.append(tbl.el);
+  const closeModal = () => {
+    if (!modal) return;
+    const m = modal;
+    modal = null;
+    m.close();
+  };
+  const showModal = (title, opts) => {
+    closeModal();
+    const m = openModal(ctx, title, Object.assign({}, opts || {}, { onClose: () => { if (modal === m) modal = null; } }));
+    modal = m;
+    return m;
   };
 
-  void render();
+  async function load() {
+    const next = await call(ctx, t, 'state');
+    if (!next) return;
+    state = {
+      harnesses: Array.isArray(next.harnesses) ? next.harnesses : [],
+      pending: Array.isArray(next.pending) ? next.pending : [],
+      runs: Array.isArray(next.runs) ? next.runs : [],
+      projects: Array.isArray(next.projects) ? next.projects : [],
+      requireApproval: next.requireApproval !== false,
+    };
+    render();
+  }
+
+  function harnessById(id) { return state.harnesses.find((h) => h.id === id) || null; }
+  function projectById(id) { return state.projects.find((p) => p.id === id) || null; }
+  function harnessLabel(id) { const h = harnessById(id); return h ? (h.label || h.id) : id; }
+  function projectLabel(id) { const p = projectById(id); return p ? p.name : t.noProjectLabel; }
+  function cwdLabel(h) { return h && h.cwd === 'managed' ? t.cwdManaged : t.cwdProject; }
+  function lastRunFor(id) { return state.runs.find((r) => r.harnessId === id) || null; }
+
+  function confirmDecide(run, ok) {
+    return confirmAction(ctx, {
+      title: ok ? t.approveRun : t.denyRun,
+      body: ok ? t.confirmApprove(run.id) : t.confirmDeny(run.id),
+      danger: !ok,
+    });
+  }
+
+  async function decideRun(run, ok) {
+    const agreed = await confirmDecide(run, ok);
+    if (!agreed) return;
+    const res = await call(ctx, t, ok ? 'approve' : 'deny', [run.id]);
+    if (res === undefined) return;
+    toast(ctx, ok ? t.approveRun : t.denyRun, 'plain');
+    await load();
+  }
+
+  function pendingCard(run) {
+    const harness = harnessById(run.harnessId);
+    const command = harness ? [harness.command, ...(harness.args || [])].join(' ') : run.harnessId;
+    const timeout = harness && harness.timeoutMs > 0
+      ? `${Math.max(1, Math.round(harness.timeoutMs / 1000))}${L(' 秒', ' s')}`
+      : t.defaultTimeout;
+    const card = h(ui, 'section', 'ph-pending');
+    const main = h(ui, 'div', 'ph-pending__main');
+    const top = h(ui, 'div', 'ph-pending__top');
+    const who = h(ui, 'div', 'ph-pending__who');
+    who.append(h(ui, 'span', 'ph-terminal', '>_'));
+    const whoText = h(ui, 'div', 'ph-pending__whotext');
+    whoText.append(h(ui, 'div', 'ph-pending__harness', harness ? (harness.label || harness.id) : run.harnessId));
+    whoText.append(h(ui, 'div', 'ph-mono ph-pending__runid', `${run.id} · ${t.requestMeta(actorLabel(t, run.requestedBy), fmtClock(ctx, run.createdAt))}`));
+    who.append(whoText);
+    const wait = h(ui, 'span', 'ph-status ph-status--warn');
+    wait.append(h(ui, 'span', 'ph-status__bar', ''), h(ui, 'span', null, t.waitApproval));
+    append(top, who, wait);
+    const title = h(ui, 'h2', 'ph-pending__title', firstLine(run.prompt, 54) || t.reviewRun);
+    const meta = h(ui, 'div', 'ph-metarow');
+    meta.append(h(ui, 'span', null, `▢ ${projectLabel(run.projectId)}`));
+    meta.append(h(ui, 'span', 'ph-metarow__dot', ''));
+    meta.append(h(ui, 'span', null, `${t.workdir} ${projectLabel(run.projectId) === t.noProjectLabel ? '—' : (harness ? cwdLabel(harness) : t.cwdProject)}`));
+    meta.append(h(ui, 'span', 'ph-metarow__dot', ''));
+    meta.append(h(ui, 'span', null, `${t.timeoutItem} ${timeout}`));
+    append(main, top, title, meta);
+    const lower = h(ui, 'div', 'ph-pending__lower');
+    const prompt = h(ui, 'div', 'ph-promptbox', clip(run.prompt || '', 220) || t.empty);
+    const cmd = h(ui, 'div', 'ph-cmdrow');
+    cmd.append(h(ui, 'span', 'ph-mono ph-cmdrow__text', `>_ ${clip(command, 84)}`), h(ui, 'span', 'ph-cmdrow__note', t.noShell));
+    append(lower, prompt, cmd);
+    main.append(lower);
+    card.append(main);
+
+    const gate = h(ui, 'div', 'ph-gate ph-gate--card');
+    const gateBody = h(ui, 'div', 'ph-gate__body');
+    gateBody.append(h(ui, 'div', 'ph-kicker ph-kicker--ok', t.gateTitle));
+    const facts = h(ui, 'div', 'ph-facts');
+    for (const fact of t.gateFacts) {
+      const item = h(ui, 'div', 'ph-fact');
+      item.append(h(ui, 'span', 'ph-fact__check', '✓'), h(ui, 'span', null, fact));
+      facts.append(item);
+    }
+    gateBody.append(facts);
+    const actions = h(ui, 'div', 'ph-gate__actions');
+    actions.append(
+      button(ctx, `▶ ${t.approveRun}`, 'ph-btn ph-btn--primary', () => decideRun(run, true)),
+      button(ctx, t.denyRun, 'ph-btn ph-btn--outline', () => decideRun(run, false)),
+      h(ui, 'span', 'ph-gate__note', t.approveGateHint),
+    );
+    append(gate, gateBody, actions);
+    card.append(gate);
+    return card;
+  }
+
+  function openHarnessDetails(harness) {
+    const m = showModal(t.harnessDetails, { wide: true });
+    m.body.append(h(ui, 'h3', 'ph-modal__heading', harness.label || harness.id));
+    const rows = [
+      [t.harnessId, harness.id],
+      [t.command, harness.command],
+      [t.args, (harness.args || []).join(' ') || '—'],
+      [t.cwdMode, cwdLabel(harness)],
+      [t.timeout, harness.timeoutMs ? `${harness.timeoutMs} ms` : t.defaultTimeout],
+      [t.maxOutput, harness.maxOutputBytes ? `${harness.maxOutputBytes} B` : '—'],
+      [t.envAllow, (harness.envAllow || []).join(', ') || '—'],
+      [t.stdinPrompt, harness.stdinPrompt === false ? t.no : t.yes],
+    ];
+    const list = h(ui, 'div', 'ph-kvlist');
+    for (const [k, v] of rows) {
+      const row = h(ui, 'div', 'ph-kvrow');
+      row.append(h(ui, 'span', 'ph-kvrow__k', k), h(ui, 'span', 'ph-kvrow__v ph-mono', String(v)));
+      list.append(row);
+    }
+    m.body.append(list, h(ui, 'p', 'ph-hint', t.harnessManageHint));
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
+
+  function openRunOutput(run) {
+    const m = showModal(t.runOutputTitle, { wide: true });
+    m.body.append(h(ui, 'div', 'ph-modal__kicker', `${harnessLabel(run.harnessId)} · ${run.id}`));
+    const holder = h(ui, 'div', 'ph-stack');
+    holder.append(h(ui, 'div', 'ph-placeholder', '…'));
+    m.body.append(holder);
+    void quiet(ctx, 'output', [run.id], null).then((text) => {
+      holder.replaceChildren();
+      const pre = h(ui, 'pre', 'ph-pre ph-pre--wrap', text === null || text === undefined || text === '' ? t.noOutput : String(text));
+      holder.append(pre);
+    });
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
+
+  async function cancelRun(run) {
+    const ok = await confirmAction(ctx, { title: t.cancelRun, body: `${t.cancelRun} ${run.id}?`, danger: true });
+    if (!ok) return;
+    const res = await call(ctx, t, 'cancel', [run.id]);
+    if (res === undefined) return;
+    toast(ctx, t.cancelRun, 'plain');
+    await load();
+  }
+
+  function runRow(run) {
+    const active = ['pending-approval', 'running'].includes(run.status);
+    const row = h(ui, 'div', 'ph-runrow');
+    const txt = h(ui, 'div', 'ph-runrow__text');
+    txt.append(h(ui, 'div', 'ph-runrow__title', `${harnessLabel(run.harnessId)} · ${projectLabel(run.projectId)}`));
+    const meta = h(ui, 'div', 'ph-runrow__meta');
+    meta.append(h(ui, 'span', 'ph-mono', fmtClock(ctx, run.createdAt)));
+    const dur = durationText(run);
+    if (dur) { meta.append(h(ui, 'span', 'ph-sep', ''), h(ui, 'span', null, dur)); }
+    txt.append(meta);
+    const right = h(ui, 'div', 'ph-runrow__right');
+    right.append(statusBadge(ui, t, 'run', run.status));
+    if (active) right.append(button(ctx, t.cancelRun, 'ph-btn ph-btn--ghost ph-btn--sm', () => cancelRun(run)));
+    right.append(button(ctx, t.viewOutput, 'ph-link ph-link--ok', () => openRunOutput(run)));
+    append(row, txt, right);
+    return row;
+  }
+
+  function harnessCard() {
+    const card = h(ui, 'section', 'ph-card ph-harness');
+    const head = h(ui, 'div', 'ph-card__head');
+    const title = h(ui, 'div', 'ph-card__title');
+    title.append(h(ui, 'span', null, t.harnesses), h(ui, 'span', 'ph-count', String(state.harnesses.length)));
+    head.append(title);
+    card.append(head);
+    card.append(h(ui, 'p', 'ph-copy ph-card__desc', t.harnessDesc));
+    const list = h(ui, 'div', 'ph-harlist');
+    if (!state.harnesses.length) list.append(h(ui, 'div', 'ph-placeholder', t.harnessEmpty));
+    else for (const harness of state.harnesses) {
+      const last = lastRunFor(harness.id);
+      const row = h(ui, 'div', 'ph-harrow');
+      row.append(h(ui, 'span', 'ph-harrow__mark', '>_'));
+      const txt = h(ui, 'div', 'ph-harrow__text');
+      const name = h(ui, 'div', 'ph-harrow__name');
+      name.append(h(ui, 'span', 'ph-harrow__title', harness.label || harness.id), h(ui, 'span', 'ph-mono ph-harrow__code', harness.command));
+      const metaText = `${cwdLabel(harness)} · ${last ? `${t.lastRun} ${statusLabel(t, 'run', last.status)} · ${fmtClock(ctx, last.createdAt)}` : t.noRuns}`;
+      txt.append(name, h(ui, 'div', 'ph-harrow__meta', metaText));
+      const btn = h(ui, 'button', 'ph-link ph-link--quiet', t.harnessDetails);
+      btn.type = 'button';
+      btn.addEventListener('click', () => openHarnessDetails(harness));
+      append(row, txt, btn);
+      list.append(row);
+    }
+    card.append(list);
+    card.append(h(ui, 'div', 'ph-hint', t.harnessManageHint));
+    return card;
+  }
+
+  function runsCard() {
+    const card = h(ui, 'section', 'ph-card ph-runs');
+    const head = h(ui, 'div', 'ph-card__head');
+    const title = h(ui, 'div', 'ph-card__title');
+    title.append(h(ui, 'span', null, t.recentRuns), h(ui, 'span', 'ph-count', String(state.runs.length)));
+    head.append(title);
+    card.append(head);
+    const list = h(ui, 'div', 'ph-runlist');
+    if (!state.runs.length) list.append(h(ui, 'div', 'ph-placeholder', L('还没有运行记录。', 'No runs yet.')));
+    else for (const run of state.runs) list.append(runRow(run));
+    card.append(list);
+    const foot = h(ui, 'div', 'ph-runfoot');
+    foot.append(h(ui, 'span', null, t.runRetain), h(ui, 'span', null, t.runLogRetain));
+    card.append(foot);
+    return card;
+  }
+
+  function render() {
+    const pendingCount = state.pending.length;
+    const top = h(ui, 'div', 'ph-topbar ph-topbar--delegate');
+    const left = h(ui, 'div', 'ph-sync');
+    left.append(h(ui, 'span', `ph-dot ${pendingCount ? 'ph-dot--warn' : 'ph-dot--ok'}`, ''));
+    left.append(h(ui, 'span', 'ph-sync__main', pendingCount ? t.pendingCount(pendingCount) : t.noPendingTitle));
+    if (pendingCount) left.append(h(ui, 'span', 'ph-sync__sub', t.firstPendingDesc(harnessLabel(state.pending[0].harnessId))));
+    const right = h(ui, 'div', 'ph-sync');
+    right.append(h(ui, 'span', 'ph-lockglyph', '▣'), h(ui, 'span', 'ph-sync__sub', state.requireApproval ? t.approvalRequired : t.approvalOff));
+    append(top, left, right);
+    panel.append(top);
+
+    if (!pendingCount) {
+      const box = h(ui, 'section', 'ph-pending ph-pending--empty');
+      box.append(emptyBox(ui, t.noPendingTitle, t.noPending));
+      panel.append(box);
+    } else {
+      for (const run of state.pending) panel.append(pendingCard(run));
+    }
+
+    const cols = h(ui, 'div', 'ph-cols ph-cols--delegate');
+    append(cols, harnessCard(), runsCard());
+    panel.append(cols);
+
+    const foot = h(ui, 'div', 'ph-panelfoot');
+    foot.append(h(ui, 'span', 'ph-panelfoot__left', `⌂ ${t.footerAudit}`), h(ui, 'span', 'ph-panelfoot__right ph-mono', t.defaultLimits));
+    panel.append(foot);
+  }
+
+  void load();
 }
+
 
 // ---------------------------------------------------------------------------
 // 设置与安全
 // ---------------------------------------------------------------------------
 
 function mountSettings(ctx) {
-  const t = pick(ctx.language);
   const ui = ctx.ui;
-  const root = ctx.root;
-  root.append(h(ui, 'h2', null, t.settings));
-  const body = div(ui);
-  root.append(body);
+  const zh = /^zh/i.test(String(ctx.language || ''));
+  const L = (a, b) => (zh ? a : b);
+  const t = makeText(zh);
+  const panel = h(ui, 'div', 'ph-panel');
+  ctx.root.replaceChildren(panel);
 
-  const render = async () => {
-    const state = await call(ctx, t, 'state');
-    if (!state) return;
-    body.replaceChildren();
+  let state = null;
+  let draft = {};
+  let auditEvents = [];
+  let dirDraft = '';
+  let modal = null;
 
-    // 纳管目录
-    const dirSection = section(ui, body, t.managedDirs, t.removeDirWarn);
-    const dirTable = table(ui, [t.colName, '']);
-    for (const dir of state.managedDirs) {
-      const affected = state.projects.filter((p) => p.rootDir.toLowerCase().startsWith(dir.toLowerCase())).length;
-      dirTable.addRow([
-        dir,
-        button(ui, t.remove, async () => {
-          const ok = await ui.confirm({
-            title: t.remove,
-            body: `${t.confirmRemoveDir(dir)}${affected ? `\n${t.affectedProjects(affected)}` : ''}`,
-            danger: true,
-          });
-          if (!ok) return;
-          await call(ctx, t, 'removeManagedDir', [dir]);
-          await render();
-        }, 'danger'),
-      ]);
-    }
-    const manual = ui.input({ placeholder: t.dirPh });
-    const addRow = div(ui);
-    addRow.append(
-      manual,
-      button(ui, t.addDir, async () => {
-        if (!manual.value.trim()) return;
-        await call(ctx, t, 'addManagedDir', [manual.value.trim()]);
-        await render();
-      }, 'primary'),
-      button(ui, t.pickDir, async () => {
-        try {
-          const picked = await ctx.pickPath({ kind: 'directory' });
-          if (picked) {
-            await call(ctx, t, 'addManagedDir', [picked]);
-            await render();
-          }
-        } catch (error) {
-          ui.toast(`${t.failed}: ${error && error.message ? error.message : String(error)}`, 'bad');
-        }
-      }),
-    );
-    dirSection.append(dirTable.el, addRow);
-
-    // Harness 白名单
-    const hSection = section(ui, body, t.harnessEditor);
-    const hTable = table(ui, [t.harnessId, t.harnessLabel, t.command, t.cwdMode, '']);
-    for (const harness of state.harnesses) {
-      hTable.addRow([
-        harness.id,
-        harness.label,
-        harness.command,
-        harness.cwd === 'managed' ? t.cwdManaged : t.cwdProject,
-        button(ui, t.remove, async () => {
-          const ok = await ui.confirm({ title: t.remove, body: `${t.remove} ${harness.id}?`, danger: true });
-          if (!ok) return;
-          await call(ctx, t, 'removeHarness', [harness.id]);
-          await render();
-        }, 'danger'),
-      ]);
-    }
-    hSection.append(hTable.el);
-
-    const form = ui.foldSheet('harness-form', { title: t.add, defaultOpen: false });
-    const fields = {
-      id: ui.input({ placeholder: 'codex' }),
-      label: ui.input({ placeholder: 'Codex' }),
-      command: ui.input({ placeholder: 'codex' }),
-      args: ui.textarea({ rows: 3, placeholder: 'exec\n--full-auto\n{promptFile}' }),
-      cwd: ui.select({ options: [{ value: 'project', label: t.cwdProject }, { value: 'managed', label: t.cwdManaged }] }),
-      timeoutMs: ui.input({ type: 'number', value: '0' }),
-      maxOutputBytes: ui.input({ type: 'number', value: '0' }),
-      envAllow: ui.input({ placeholder: 'OPENAI_API_KEY, HTTPS_PROXY' }),
-      stdinPrompt: ui.checkbox(t.stdinPrompt, { checked: true }),
-    };
-    form.body.append(
-      ui.field(t.harnessId, fields.id),
-      ui.field(t.harnessLabel, fields.label),
-      ui.field(t.command, fields.command),
-      ui.field(t.args, fields.args),
-      ui.field(t.cwdMode, fields.cwd),
-      ui.field(t.timeout, fields.timeoutMs),
-      ui.field(t.maxOutput, fields.maxOutputBytes),
-      ui.field(t.envAllow, fields.envAllow),
-      fields.stdinPrompt.el,
-      ui.actions(),
-    );
-    form.body.lastChild.append(
-      button(ui, t.add, async () => {
-        const entry = {
-          id: fields.id.value.trim(),
-          label: fields.label.value.trim() || fields.id.value.trim(),
-          command: fields.command.value.trim(),
-          args: fields.args.value.split('\n').map((x) => x.trim()).filter(Boolean),
-          cwd: fields.cwd.value,
-          timeoutMs: Number(fields.timeoutMs.value) || 0,
-          maxOutputBytes: Number(fields.maxOutputBytes.value) || 0,
-          envAllow: fields.envAllow.value.split(',').map((x) => x.trim()).filter(Boolean),
-          stdinPrompt: fields.stdinPrompt.checked,
-        };
-        const res = await call(ctx, t, 'addHarness', [entry]);
-        if (res) {
-          ui.toast(t.added);
-          await render();
-        }
-      }, 'primary'),
-    );
-    hSection.append(form.el);
-
-    // 安全参数
-    const safety = section(ui, body, t.safety, t.safetyHint);
-    const warn = ui.sheet({ title: t.warning });
-    const controls = {};
-    for (const key of BOOL_KEYS) {
-      const c = ui.checkbox(t.configLabels[key], { checked: !!state.config[key] });
-      controls[key] = c;
-      (WARN_KEYS.has(key) ? warn.body : safety).append(c.el);
-    }
-    for (const key of NUMBER_KEYS) {
-      const input = ui.input({ type: 'number', value: String(state.config[key] ?? 0) });
-      controls[key] = input;
-      safety.append(ui.field(t.configLabels[key] + (RESTART_KEYS.has(key) ? ` · ${t.hotRestart}` : ''), input));
-    }
-    safety.append(warn.el, ui.actions());
-    safety.lastChild.append(
-      button(ui, t.save, async () => {
-        const values = {};
-        for (const key of BOOL_KEYS) values[`worlds.project-hub.${key}`] = !!controls[key].checked;
-        for (const key of NUMBER_KEYS) values[`worlds.project-hub.${key}`] = Number(controls[key].value) || 0;
-        try {
-          await ctx.setConfig('world:project-hub', values);
-          ui.toast(t.saved);
-          await render();
-        } catch (error) {
-          ui.toast(`${t.failed}: ${error && error.message ? error.message : String(error)}`, 'bad');
-        }
-      }, 'primary'),
-    );
-
-    // 备份 / 回收站 / 审计
-    const dataSection = section(ui, body, `${t.backups} / ${t.trash} / ${t.audit}`);
-    const bTable = table(ui, [t.backups, '']);
-    if (!state.backups.length) bTable.addRow([ui.placeholder(t.noBackups), '']);
-    for (const backup of state.backups.slice(-20).reverse()) {
-      bTable.addRow([
-        `${backup.originalPath} (${ui.fmt.clock(backup.ts)})`,
-        button(ui, t.restore, async () => {
-          const ok = await ui.confirm({ title: t.restore, body: t.confirmRestore, danger: true });
-          if (!ok) return;
-          await call(ctx, t, 'restoreBackup', [backup.id]);
-          await render();
-        }),
-      ]);
-    }
-    const tTable = table(ui, [t.trash, '']);
-    if (!state.trash.length) tTable.addRow([ui.placeholder(t.noTrash), '']);
-    for (const entry of state.trash.slice(-20).reverse()) {
-      tTable.addRow([
-        `${entry.originalPath} (${ui.fmt.clock(entry.ts)})`,
-        button(ui, t.restore, async () => {
-          await call(ctx, t, 'restoreTrash', [entry.id]);
-          await render();
-        }),
-      ]);
-    }
-    dataSection.append(
-      bTable.el,
-      tTable.el,
-      ui.actions(),
-    );
-    dataSection.lastChild.append(
-      button(ui, t.purge, async () => {
-        const ok = await ui.confirm({ title: t.purge, body: t.purgeConfirm, danger: true });
-        if (!ok) return;
-        await call(ctx, t, 'purgeTrash');
-        await render();
-      }, 'danger'),
-      button(ui, t.viewAudit, async () => {
-        const events = await call(ctx, t, 'audit', [100]);
-        if (!events) return;
-        const text = events.map((e) => `${e.ts} [${e.actor}] ${e.action}${e.projectId ? ` ${e.projectId}` : ''}${e.detail ? ` - ${e.detail}` : ''} (${e.result})`).join('\n');
-        ui.drawer(t.audit, text || '—');
-      }),
-    );
+  const closeModal = () => {
+    if (!modal) return;
+    const m = modal;
+    modal = null;
+    m.close();
+  };
+  const showModal = (title, opts) => {
+    closeModal();
+    const m = openModal(ctx, title, Object.assign({}, opts || {}, { onClose: () => { if (modal === m) modal = null; } }));
+    modal = m;
+    return m;
   };
 
-  void render();
+  function buildDraft(config) {
+    const next = {};
+    for (const key of BOOL_KEYS) next[key] = !!(config && config[key]);
+    for (const key of NUMBER_KEYS) next[key] = Number(config && config[key] !== undefined ? config[key] : 0) || 0;
+    return next;
+  }
+
+  async function load() {
+    const next = await call(ctx, t, 'state');
+    if (!next) return;
+    state = {
+      managedDirs: Array.isArray(next.managedDirs) ? next.managedDirs : [],
+      projects: Array.isArray(next.projects) ? next.projects : [],
+      harnesses: Array.isArray(next.harnesses) ? next.harnesses : [],
+      config: next.config || {},
+      backups: Array.isArray(next.backups) ? next.backups : [],
+      trash: Array.isArray(next.trash) ? next.trash : [],
+    };
+    draft = buildDraft(state.config);
+    const events = await quiet(ctx, 'audit', [100], []);
+    auditEvents = Array.isArray(events) ? events : [];
+    render();
+  }
+
+  function cwdLabel(h) { return h && h.cwd === 'managed' ? t.cwdManaged : t.cwdProject; }
+  function latestBackup() { return state.backups.length ? state.backups[state.backups.length - 1] : null; }
+  function latestAudit() { return auditEvents.length ? auditEvents[auditEvents.length - 1] : null; }
+
+  function openInfoModal(title, lines) {
+    const m = showModal(title);
+    const box = h(ui, 'div', 'ph-stack');
+    for (const line of lines) box.append(h(ui, 'p', 'ph-copy', line));
+    m.body.append(box);
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--primary', () => m.close())));
+  }
+
+  async function addDirectory(raw) {
+    const dir = String(raw || '').trim();
+    if (!dir) { toast(ctx, t.dirInputHint, 'plain'); return; }
+    const res = await call(ctx, t, 'addManagedDir', [dir]);
+    if (!res) return;
+    dirDraft = '';
+    toast(ctx, t.added, 'plain');
+    await load();
+  }
+
+  async function removeDirectory(dir) {
+    const lower = dir.toLowerCase();
+    const affected = state.projects.filter((p) => String(p.rootDir || '').toLowerCase().startsWith(lower)).length;
+    const body = `${t.confirmRemoveDir(dir)}${affected ? `\n${t.affectedProjects(affected)}` : ''}`;
+    const ok = await confirmAction(ctx, { title: t.remove, body, danger: true });
+    if (!ok) return;
+    const res = await call(ctx, t, 'removeManagedDir', [dir]);
+    if (res === undefined) return;
+    toast(ctx, t.removed, 'plain');
+    await load();
+  }
+
+  async function removeHarness(id) {
+    const ok = await confirmAction(ctx, { title: t.remove, body: t.confirmRemoveHarness(id), danger: true });
+    if (!ok) return;
+    const res = await call(ctx, t, 'removeHarness', [id]);
+    if (res === undefined) return;
+    toast(ctx, t.removed, 'plain');
+    await load();
+  }
+
+  function openAddHarness() {
+    const m = showModal(t.addHarnessTitle, { wide: true });
+    const id = textInput(ui, '', t.harnessIdPh);
+    const label = textInput(ui, '', t.harnessLabelPh);
+    const command = textInput(ui, '', t.commandPh);
+    const args = textArea(ui, '', t.harnessArgsPh, 'ph-mono', 3);
+    const cwd = selectInput(ui, [{ value: 'project', label: t.cwdProject }, { value: 'managed', label: t.cwdManaged }], 'project', '');
+    const timeoutMs = textInput(ui, '0', '0', '', 'number');
+    const maxOutputBytes = textInput(ui, '0', '0', '', 'number');
+    const envAllow = textInput(ui, '', t.envAllowPh, 'ph-mono');
+    const stdinWrap = h(ui, 'label', 'ph-checkline');
+    const stdin = h(ui, 'input', 'ph-checkbox');
+    stdin.type = 'checkbox';
+    stdin.checked = true;
+    stdinWrap.append(stdin, h(ui, 'span', null, t.stdinPrompt));
+    m.body.append(
+      field(ui, t.harnessId, id),
+      field(ui, t.harnessLabel, label),
+      field(ui, t.command, command),
+      field(ui, t.args, args),
+      field(ui, t.cwdMode, cwd),
+      field(ui, t.timeout, timeoutMs),
+      field(ui, t.maxOutput, maxOutputBytes),
+      field(ui, t.envAllow, envAllow),
+      stdinWrap,
+    );
+    const submit = async () => {
+      const entry = {
+        id: id.value.trim(),
+        label: label.value.trim() || id.value.trim(),
+        command: command.value.trim(),
+        args: args.value.split('\n').map((x) => x.trim()).filter(Boolean),
+        cwd: cwd.value,
+        timeoutMs: Number(timeoutMs.value) || 0,
+        maxOutputBytes: Number(maxOutputBytes.value) || 0,
+        envAllow: envAllow.value.split(',').map((x) => x.trim()).filter(Boolean),
+        stdinPrompt: !!stdin.checked,
+      };
+      if (!entry.id || !entry.command) { toast(ctx, t.addHarnessTitle, 'plain'); return; }
+      const res = await call(ctx, t, 'addHarness', [entry]);
+      if (res === undefined) return;
+      toast(ctx, t.added, 'plain');
+      closeModal();
+      await load();
+    };
+    m.foot.append(modalActions(ui, button(ctx, t.add, 'ph-btn ph-btn--primary', submit), cancelButton(ctx, m, t)));
+  }
+
+  function openBackupsModal() {
+    const m = showModal(t.backupModalTitle, { wide: true });
+    const list = h(ui, 'div', 'ph-list');
+    if (!state.backups.length) list.append(h(ui, 'div', 'ph-placeholder', t.noBackups));
+    else for (const b of [...state.backups].reverse()) {
+      const row = h(ui, 'div', 'ph-listrow');
+      const txt = h(ui, 'div', 'ph-listrow__text');
+      txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', b.originalPath), h(ui, 'div', 'ph-listrow__meta', fmtClock(ctx, b.ts)));
+      const restore = async () => {
+        const ok = await confirmAction(ctx, { title: t.restore, body: t.confirmRestore, danger: true });
+        if (!ok) return;
+        const res = await call(ctx, t, 'restoreBackup', [b.id]);
+        if (res === undefined) return;
+        toast(ctx, t.restore, 'plain');
+        closeModal();
+        await load();
+      };
+      row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
+      list.append(row);
+    }
+    m.body.append(list);
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
+
+  function openTrashModal() {
+    const m = showModal(t.trashModalTitle, { wide: true });
+    const list = h(ui, 'div', 'ph-list');
+    if (!state.trash.length) list.append(h(ui, 'div', 'ph-placeholder', t.noTrash));
+    else for (const item of [...state.trash].reverse()) {
+      const row = h(ui, 'div', 'ph-listrow');
+      const txt = h(ui, 'div', 'ph-listrow__text');
+      txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', item.originalPath), h(ui, 'div', 'ph-listrow__meta', `${fmtClock(ctx, item.ts)}${item.reason ? ` · ${item.reason}` : ''}`));
+      const restore = async () => {
+        const res = await call(ctx, t, 'restoreTrash', [item.id]);
+        if (res === undefined) return;
+        toast(ctx, t.restore, 'plain');
+        closeModal();
+        await load();
+      };
+      row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
+      list.append(row);
+    }
+    m.body.append(list);
+    const purge = async () => {
+      const ok = await confirmAction(ctx, { title: t.purge, body: t.purgeConfirm, danger: true });
+      if (!ok) return;
+      const res = await call(ctx, t, 'purgeTrash');
+      if (res === undefined) return;
+      toast(ctx, t.removed, 'plain');
+      closeModal();
+      await load();
+    };
+    m.foot.append(modalActions(ui, button(ctx, t.purge, 'ph-btn ph-btn--danger', purge), button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
+
+  function openAuditModal() {
+    const m = showModal(t.activityModalTitle, { wide: true });
+    const list = h(ui, 'div', 'ph-list');
+    list.append(h(ui, 'div', 'ph-placeholder', '…'));
+    m.body.append(list);
+    void quiet(ctx, 'audit', [100], []).then((events) => {
+      list.replaceChildren();
+      const items = Array.isArray(events) ? events : [];
+      if (!items.length) list.append(h(ui, 'div', 'ph-placeholder', t.auditEmpty));
+      else for (const e of items) list.append(auditRow(ctx, t, e, true));
+    });
+    m.foot.append(modalActions(ui, button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
+  }
+
+  function dirCard() {
+    const card = h(ui, 'section', 'ph-card ph-dirs');
+    const head = h(ui, 'div', 'ph-card__head');
+    const title = h(ui, 'div', 'ph-card__title');
+    title.append(h(ui, 'span', null, t.managedDirs), h(ui, 'span', 'ph-count', String(state.managedDirs.length)));
+    const hint = h(ui, 'span', 'ph-card__tag', t.pathFence);
+    append(head, title, hint);
+    card.append(head, h(ui, 'p', 'ph-copy ph-card__desc', t.dirsDesc));
+    const list = h(ui, 'div', 'ph-dirlist');
+    for (const dir of state.managedDirs) {
+      const lower = dir.toLowerCase();
+      const count = state.projects.filter((p) => String(p.rootDir || '').toLowerCase().startsWith(lower)).length;
+      const row = h(ui, 'div', 'ph-dirrow');
+      row.append(h(ui, 'span', 'ph-foldericon', '▢'));
+      const txt = h(ui, 'div', 'ph-dirrow__text');
+      txt.append(h(ui, 'div', 'ph-mono ph-dirrow__path', dir), h(ui, 'div', 'ph-dirrow__meta', t.dirMeta(count)));
+      row.append(txt, button(ctx, t.remove, 'ph-link ph-link--quiet', () => removeDirectory(dir)));
+      list.append(row);
+    }
+    if (!state.managedDirs.length) list.append(h(ui, 'div', 'ph-placeholder', L('还没有纳管目录。', 'No managed folders yet.')));
+    card.append(list);
+    const add = h(ui, 'div', 'ph-adddir');
+    const inputWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
+    inputWrap.append(h(ui, 'span', 'ph-inputwrap__icon', '▢'));
+    const input = textInput(ui, dirDraft, t.dirNewPh, 'ph-input--bare ph-mono');
+    input.addEventListener('input', () => { dirDraft = input.value; });
+    inputWrap.append(input);
+    const choose = button(ctx, t.pickDir, 'ph-btn ph-btn--outline', async () => {
+      try {
+        const picked = await ctx.pickPath({ kind: 'directory' });
+        if (picked) { input.value = picked; dirDraft = picked; }
+      } catch (error) {
+        toast(ctx, `${t.failed}: ${message(error)}`, 'bad');
+      }
+    });
+    const addBtn = button(ctx, t.addDirShort, 'ph-btn ph-btn--primary', async () => { await addDirectory(input.value); });
+    append(add, inputWrap, choose, addBtn);
+    card.append(add);
+    card.append(h(ui, 'div', 'ph-hint', t.dirInputHint));
+    return card;
+  }
+
+  function harnessCard() {
+    const card = h(ui, 'section', 'ph-card ph-harness-settings');
+    const head = h(ui, 'div', 'ph-card__head');
+    const title = h(ui, 'div', 'ph-card__title');
+    title.append(h(ui, 'span', null, t.harnessEditor), h(ui, 'span', 'ph-count', String(state.harnesses.length)));
+    head.append(title);
+    card.append(head, h(ui, 'p', 'ph-copy ph-card__desc', t.harnessDesc2));
+    const list = h(ui, 'div', 'ph-harlist');
+    if (!state.harnesses.length) list.append(h(ui, 'div', 'ph-placeholder', t.harnessEmpty));
+    else for (const hItem of state.harnesses) {
+      const row = h(ui, 'div', 'ph-harrow');
+      row.append(h(ui, 'span', 'ph-harrow__mark', '>_'));
+      const txt = h(ui, 'div', 'ph-harrow__text');
+      const name = h(ui, 'div', 'ph-harrow__name');
+      name.append(h(ui, 'span', 'ph-harrow__title', hItem.label || hItem.id), h(ui, 'span', 'ph-mono ph-harrow__code', hItem.command));
+      const meta = `${t.cwdMode} ${cwdLabel(hItem)}${hItem.envAllow && hItem.envAllow.length ? ` · ENV ${hItem.envAllow.join(', ')}` : ''}`;
+      txt.append(name, h(ui, 'div', 'ph-harrow__meta', meta));
+      row.append(txt, button(ctx, t.harnessRemove, 'ph-link ph-link--quiet', () => removeHarness(hItem.id)));
+      list.append(row);
+    }
+    card.append(list);
+    card.append(button(ctx, `＋ ${t.addHarnessTitle}`, 'ph-btn ph-btn--outline ph-btn--block', openAddHarness));
+    card.append(h(ui, 'div', 'ph-hint', L('外部运行默认需要你批准，且随时可以取消。', 'External runs need your approval by default and can be cancelled.')));
+    return card;
+  }
+
+  function switchControl(key) {
+    const sw = h(ui, 'button', `ph-switch ${draft[key] ? 'is-on' : ''}`.trim());
+    sw.type = 'button';
+    sw.append(h(ui, 'span', 'ph-switch__knob', ''));
+    sw.addEventListener('click', () => {
+      draft[key] = !draft[key];
+      sw.className = `ph-switch ${draft[key] ? 'is-on' : ''}`.trim();
+    });
+    return sw;
+  }
+
+  function configRow(key) {
+    const row = h(ui, 'div', 'ph-configrow');
+    const txt = h(ui, 'div', 'ph-configrow__text');
+    const label = h(ui, 'div', 'ph-configrow__label');
+    if (WARN_KEYS.has(key)) label.append(h(ui, 'span', 'ph-warnmark', ''));
+    label.append(h(ui, 'span', null, t.configLabels[key]));
+    txt.append(label, h(ui, 'div', 'ph-configrow__hint', t.configHints[key]));
+    row.append(txt);
+    if (BOOL_KEYS.includes(key)) {
+      row.append(switchControl(key));
+    } else {
+      const wrap = h(ui, 'div', 'ph-numcontrol');
+      const input = textInput(ui, String(draft[key] ?? 0), '', 'ph-input--num', 'number');
+      input.addEventListener('input', () => { draft[key] = Number(input.value) || 0; });
+      wrap.append(input, h(ui, 'span', 'ph-numcontrol__unit', t.configUnits[key] || ''));
+      row.append(wrap);
+    }
+    return row;
+  }
+
+  async function saveSafety() {
+    const values = {};
+    for (const key of BOOL_KEYS) values[`worlds.project-hub.${key}`] = !!draft[key];
+    for (const key of NUMBER_KEYS) values[`worlds.project-hub.${key}`] = Number(draft[key]) || 0;
+    try {
+      await ctx.setConfig('world:project-hub', values);
+      toast(ctx, t.saved, 'plain');
+      await load();
+    } catch (error) {
+      toast(ctx, `${t.failed}: ${message(error)}`, 'bad');
+    }
+  }
+
+  function safetySection() {
+    const wrap = h(ui, 'section', 'ph-safety');
+    const head = h(ui, 'div', 'ph-sechead ph-sechead--safety');
+    const left = h(ui, 'div', 'ph-sechead__left ph-sechead__left--col');
+    left.append(h(ui, 'span', 'ph-h3', t.safety), h(ui, 'span', 'ph-sechead__sub', t.safetyDesc));
+    const right = h(ui, 'div', 'ph-safety__actions');
+    const legend = h(ui, 'span', 'ph-legend');
+    legend.append(h(ui, 'span', 'ph-warnmark', ''), h(ui, 'span', null, t.riskLegend));
+    right.append(legend, button(ctx, `✓ ${t.saveSafety}`, 'ph-btn ph-btn--primary', saveSafety));
+    append(head, left, right);
+    wrap.append(head);
+    const leftKeys = ['docWatchEnabled', 'docWatchIntervalSec', 'maxFileBytes', 'maxWritesPerMinute', 'auditRetentionDays'];
+    const rightKeys = ['allowOverwrite', 'allowSoftDelete', 'harnessRequireApproval', 'harnessTimeoutMs', 'harnessMaxOutputBytes'];
+    const grid = h(ui, 'div', 'ph-configgrid');
+    const colA = h(ui, 'div', 'ph-configcol');
+    const colB = h(ui, 'div', 'ph-configcol');
+    for (const key of leftKeys) colA.append(configRow(key));
+    for (const key of rightKeys) colB.append(configRow(key));
+    append(grid, colA, colB);
+    wrap.append(grid);
+    return wrap;
+  }
+
+  function dataSection() {
+    const sec = h(ui, 'section', 'ph-data');
+    const cols = h(ui, 'div', 'ph-datagrid');
+    const b = latestBackup();
+    const a = latestAudit();
+    const defs = [
+      { key: 'backups', label: t.backups, count: String(state.backups.length), countRaw: state.backups.length, meta: b ? `${t.latestBackup} ${b.originalPath} · ${fmtClock(ctx, b.ts)}` : t.noBackups, action: t.viewBackup, run: openBackupsModal },
+      { key: 'trash', label: t.trash, count: String(state.trash.length), countRaw: state.trash.length, meta: state.trash.length ? L('可从回收站恢复', 'Can be restored from trash') : t.noTrash, action: t.openTrash, run: openTrashModal },
+      { key: 'audit', label: t.audit, count: String(auditEvents.length), countRaw: auditEvents.length, meta: a ? `${t.latestAudit} ${fmtClock(ctx, a.ts)} · ${t.auditRetain(state.config?.auditRetentionDays ?? 30)}` : t.auditEmpty, action: t.viewAudit, run: openAuditModal },
+    ];
+    for (const d of defs) {
+      const col = h(ui, 'div', 'ph-datacol');
+      const top = h(ui, 'div', 'ph-datacol__top');
+      const tl = h(ui, 'div', 'ph-datacol__title');
+      tl.append(h(ui, 'span', 'ph-datacol__label', d.label), h(ui, 'span', 'ph-datacol__count', d.count));
+      top.append(tl, linkButton(ui, d.action, d.run));
+      col.append(top, h(ui, 'div', 'ph-datacol__meta', d.meta));
+      cols.append(col);
+    }
+    sec.append(cols);
+    return sec;
+  }
+
+  function render() {
+    const banner = h(ui, 'div', 'ph-banner');
+    const bl = h(ui, 'div', 'ph-banner__left');
+    bl.append(h(ui, 'span', 'ph-banner__icon', '✓'));
+    const bt = h(ui, 'div', 'ph-banner__text');
+    bt.append(h(ui, 'span', 'ph-banner__title', t.securityOn), h(ui, 'span', 'ph-banner__desc', t.securityDesc));
+    bl.append(bt);
+    banner.append(bl, h(ui, 'span', 'ph-banner__summary', t.settingsSummary(state.managedDirs.length, state.harnesses.length)));
+    panel.append(banner);
+
+    const cols = h(ui, 'div', 'ph-cols ph-cols--settings');
+    append(cols, dirCard(), harnessCard());
+    panel.append(cols);
+    panel.append(safetySection());
+    panel.append(dataSection());
+
+    const foot = h(ui, 'div', 'ph-panelfoot');
+    foot.append(h(ui, 'span', 'ph-panelfoot__left', `⌂ ${t.footerLock}`), h(ui, 'span', 'ph-panelfoot__right ph-mono', t.configPath));
+    panel.append(foot);
+  }
+
+  void load();
 }
 
 export default {
