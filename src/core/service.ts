@@ -1339,120 +1339,93 @@ export class ProjectHubService {
       if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`参数 ${i} 必须是对象`);
       return v as Record<string, unknown>;
     };
-    const canonical = PANEL_ALIASES[`${panel}.${method}`] ?? `${panel}.${method}`;
-    switch (canonical) {
-      // 总览
-      case 'overview.state':
-        return this.overview();
-      case 'overview.get':
-        return this.getProject(str(0));
-      case 'overview.create':
-        return this.createProject(obj(0) as { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, 'human');
-      case 'overview.join':
-        return this.joinProject(obj(0) as { name: unknown; summary?: unknown; rootDir: unknown; tags?: unknown }, 'human');
-      case 'overview.activity':
-        return this.activity(typeof args[0] === 'string' ? str(0) : undefined, typeof args[1] === 'number' ? args[1] : 20);
-      // 项目
-      case 'project.list':
-        return this.listProjects();
-      case 'project.get':
-        return this.getProject(str(0));
-      case 'project.update':
-        return this.updateProject(str(0), obj(1) as { name?: unknown; summary?: unknown; status?: unknown; tags?: unknown }, 'human', typeof args[2] === 'number' ? args[2] : undefined);
-      case 'project.addStep':
-        return this.addStep(str(0), { title: args[1], order: args[2] }, 'human');
-      case 'project.updateStep':
-        return this.updateStep(str(0), str(1), obj(2) as { title?: unknown; status?: unknown; order?: unknown }, 'human');
-      case 'project.addTodo':
-        return this.addTodo(str(0), { title: args[1], stepId: args[2], priority: args[3] }, 'human');
-      case 'project.updateTodo':
-        return this.updateTodo(str(0), str(1), obj(2) as { title?: unknown; detail?: unknown; status?: unknown; priority?: unknown; stepId?: unknown }, 'human');
-      case 'project.completeTodo':
-        return this.completeTodo(str(0), str(1), typeof args[2] === 'string' ? args[2] : undefined, 'human');
-      case 'project.addProposal':
-        return this.addProposal(str(0), { title: args[1], body: args[2] ?? '' }, 'human');
-      case 'project.updateProposal':
-        return this.updateProposal(str(0), str(1), obj(2) as { title?: unknown; body?: unknown; status?: unknown }, 'human');
-      case 'project.decideProposal':
-        return this.decideProposal(str(0), str(1), args[2] === 'rejected' ? 'rejected' : 'approved', str(3), 'human');
-      case 'project.decideVerdict':
-        return this.decideProposalVerdict(str(0), str(1), args[2], str(3), typeof args[4] === 'string' ? args[4] : undefined, 'human');
-      case 'project.readDoc':
-        return this.readDoc(str(0), str(1));
-      case 'project.untrackDoc':
-        return this.untrackDoc(str(0), str(1), 'human');
-      case 'project.listBackups':
-        return this.store.listBackups();
-      case 'project.restoreBackup':
-        return this.store.restoreBackup(str(0));
-      case 'project.listTrash':
-        return this.store.listTrash();
-      case 'project.restoreTrash':
-        return this.store.restoreTrash(str(0));
-      case 'project.purgeTrash':
-        return { purged: await this.store.purgeTrash() };
-      case 'project.export':
-        return this.exportProject(str(0), typeof args[1] === 'string' ? args[1] : undefined, 'human');
-      case 'project.import':
-        return this.importProject(str(0), str(1), 'human');
-      case 'project.activity':
-        return this.activity(str(0), typeof args[1] === 'number' ? args[1] : 50);
-      // 委派
-      case 'delegate.state':
-        return {
+    type Route = () => unknown;
+    // 多个面板共用的入口只写一次;别名仍由 PANEL_ALIASES 归一。
+    const meta: Record<string, Route> = {
+      updateProposal: () => this.updateProposal(str(0), str(1), obj(2) as { title?: unknown; body?: unknown; status?: unknown }, 'human'),
+      decideProposal: () => this.decideProposal(str(0), str(1), args[2] === 'rejected' ? 'rejected' : 'approved', str(3), 'human'),
+      updateTodo: () => this.updateTodo(str(0), str(1), obj(2) as { title?: unknown; detail?: unknown; status?: unknown; priority?: unknown; stepId?: unknown }, 'human'),
+      completeTodo: () => this.completeTodo(str(0), str(1), typeof args[2] === 'string' ? args[2] : undefined, 'human'),
+    };
+    const data: Record<string, Route> = {
+      restoreBackup: () => this.store.restoreBackup(str(0)),
+      restoreTrash: () => this.store.restoreTrash(str(0)),
+      purgeTrash: async () => ({ purged: await this.store.purgeTrash() }),
+    };
+    const routes: Record<string, Record<string, Route>> = {
+      overview: {
+        ...meta,
+        addManagedDir: () => this.addManagedDir(str(0), 'human'),
+        state: () => this.overview(),
+        get: () => this.getProject(str(0)),
+        create: () => this.createProject(obj(0) as { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, 'human'),
+        join: () => this.joinProject(obj(0) as { name: unknown; summary?: unknown; rootDir: unknown; tags?: unknown }, 'human'),
+        approve: () => this.approveHarness(str(0), 'human', typeof args[1] === 'number' ? args[1] : undefined),
+        deny: () => this.denyHarness(str(0), 'human'),
+        activity: () => this.activity(typeof args[0] === 'string' ? str(0) : undefined, typeof args[1] === 'number' ? args[1] : 20),
+      },
+      project: {
+        ...meta,
+        ...data,
+        list: () => this.listProjects(),
+        get: () => this.getProject(str(0)),
+        update: () => this.updateProject(str(0), obj(1) as { name?: unknown; summary?: unknown; status?: unknown; tags?: unknown }, 'human', typeof args[2] === 'number' ? args[2] : undefined),
+        addStep: () => this.addStep(str(0), { title: args[1], order: args[2] }, 'human'),
+        updateStep: () => this.updateStep(str(0), str(1), obj(2) as { title?: unknown; status?: unknown; order?: unknown }, 'human'),
+        addTodo: () => this.addTodo(str(0), { title: args[1], stepId: args[2], priority: args[3] }, 'human'),
+        addProposal: () => this.addProposal(str(0), { title: args[1], body: args[2] ?? '' }, 'human'),
+        decideVerdict: () => this.decideProposalVerdict(str(0), str(1), args[2], str(3), typeof args[4] === 'string' ? args[4] : undefined, 'human'),
+        readDoc: () => this.readDoc(str(0), str(1)),
+        untrackDoc: () => this.untrackDoc(str(0), str(1), 'human'),
+        listBackups: () => this.store.listBackups(),
+        listTrash: () => this.store.listTrash(),
+        export: () => this.exportProject(str(0), typeof args[1] === 'string' ? args[1] : undefined, 'human'),
+        import: () => this.importProject(str(0), str(1), 'human'),
+        activity: () => this.activity(str(0), typeof args[1] === 'number' ? args[1] : 50),
+        listUndo: () => this.listUndo(),
+        undo: () => this.undoWrite(str(0), 'human'),
+      },
+      delegate: {
+        state: async () => ({
           harnesses: this.listHarnesses(),
           pending: this.pendingRuns(),
           runs: this.runs.recent(20),
           projects: await this.store.list(),
           requireApproval: this.cfg().harnessRequireApproval !== false,
-        };
-      case 'delegate.approve':
-        return this.approveHarness(str(0), 'human', typeof args[1] === 'number' ? args[1] : undefined);
-      case 'delegate.deny':
-        return this.denyHarness(str(0), 'human');
-      case 'delegate.cancel':
-        return this.cancelHarness(str(0));
-      case 'delegate.output':
-        return this.readHarnessOutput(str(0));
-      // 设置与安全
-      case 'settings.state':
-        return this.overview();
-      case 'settings.addManagedDir':
-        return this.addManagedDir(str(0), 'human');
-      case 'settings.removeManagedDir':
-        return this.removeManagedDir(str(0), 'human');
-      case 'settings.addHarness':
-        return this.addHarness(obj(0), 'human');
-      case 'settings.removeHarness':
-        return this.removeHarness(str(0), 'human');
-      case 'settings.audit':
-        return this.activity(undefined, typeof args[0] === 'number' ? args[0] : 100);
-      case 'settings.experienceList':
-        return this.listExperience();
-      case 'settings.experienceEnable':
-        return this.setExperienceEnabled(str(0), args[1] === true, 'human', {
-          force: args[2] === true,
-          reason: typeof args[3] === 'string' ? args[3] : undefined,
-        });
-      case 'settings.evalList':
-        return this.listEvalCases();
-      case 'settings.evalCaseAdd':
+        }),
+        approve: () => this.approveHarness(str(0), 'human', typeof args[1] === 'number' ? args[1] : undefined),
+        deny: () => this.denyHarness(str(0), 'human'),
+        cancel: () => this.cancelHarness(str(0)),
+        output: () => this.readHarnessOutput(str(0)),
+      },
+      settings: {
+        ...data,
+        addManagedDir: () => this.addManagedDir(str(0), 'human'),
+        state: () => this.overview(),
+        removeManagedDir: () => this.removeManagedDir(str(0), 'human'),
+        addHarness: () => this.addHarness(obj(0), 'human'),
+        removeHarness: () => this.removeHarness(str(0), 'human'),
+        audit: () => this.activity(undefined, typeof args[0] === 'number' ? args[0] : 100),
+        experienceList: () => this.listExperience(),
+        experienceEnable: () => this.setExperienceEnabled(str(0), args[1] === true, 'human', { force: args[2] === true, reason: typeof args[3] === 'string' ? args[3] : undefined }),
+        evalList: () => this.listEvalCases(),
         // 评估用例是「证据」:只由人类添加,否则 AI 能给自己造出通过的报告。
-        return this.addEvalCase(obj(0), 'human');
-      case 'settings.evalRun':
-        return this.runEval(str(0), 'human');
-      case 'settings.evalReport':
-        return (await this.evalReport(str(0))) ?? null;
-      case 'settings.experienceRemove':
-        await this.removeExperience(str(0), 'human');
-        return { removed: true };
-      case 'project.listUndo':
-        return this.listUndo();
-      case 'project.undo':
-        return this.undoWrite(str(0), 'human');
-      default:
-        throw new Error(`未知面板方法:${panel}.${method}`);
-    }
+        evalCaseAdd: () => this.addEvalCase(obj(0), 'human'),
+        evalRun: () => this.runEval(str(0), 'human'),
+        evalReport: async () => (await this.evalReport(str(0))) ?? null,
+        experienceRemove: async () => {
+          await this.removeExperience(str(0), 'human');
+          return { removed: true };
+        },
+      },
+    };
+    const canonical = PANEL_ALIASES[`${panel}.${method}`] ?? `${panel}.${method}`;
+    const [targetPanel, targetMethod] = canonical.split('.');
+    const table = routes[targetPanel!];
+    if (!table) throw new Error(`未知面板:${panel}`);
+    const route = table[targetMethod!];
+    if (!route) throw new Error(`未知面板方法:${panel}.${method}`);
+    return route();
   }
 }
 
