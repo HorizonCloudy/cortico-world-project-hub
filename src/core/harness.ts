@@ -57,6 +57,12 @@ export interface HarnessRun {
   approvedAt?: string;
   cancelRequested?: boolean;
   timedOut?: boolean;
+  /** 状态修订号:每次状态变化 +1;审批必须带期望值,过期即拒(STALE_APPROVAL)。 */
+  rev: number;
+  /** 第几次执行尝试。 */
+  attempt?: number;
+  /** 租约到期时间;过期由 sweep 强制终止,防止「忘了取消」的长跑。 */
+  leaseUntil?: string;
 }
 
 export interface HarnessRequestInput {
@@ -114,11 +120,18 @@ export class HarnessRunner {
   async load(): Promise<void> {
     try {
       const raw: unknown = JSON.parse(await fs.readFile(this.deps.runsFile, 'utf8'));
-      this.runs = Array.isArray(raw) ? raw.filter(isRun) : [];
+      this.runs = Array.isArray(raw)
+        ? raw.filter(isRun).map((run) => ({ ...run, rev: Number.isFinite(run.rev) ? run.rev : 0 }))
+        : [];
     } catch {
       this.runs = [];
     }
     this.loaded = true;
+  }
+
+  /** 状态修订号 +1;审批栅栏靠它判断「这条审批是不是已经过期」。 */
+  private bump(run: HarnessRun): void {
+    run.rev = (Number.isFinite(run.rev) ? run.rev : 0) + 1;
   }
 
   private async save(): Promise<void> {
@@ -144,8 +157,22 @@ export class HarnessRunner {
   }
 
   status(id?: string): HarnessRun | HarnessRun[] {
+    this.sweep();
     if (id) return { ...this.get(id) };
     return this.recent();
+  }
+
+  /** 租约过期的运行强制终止;每次查询状态时顺手做,不需要额外定时器。 */
+  private sweep(): void {
+    const now = Date.now();
+    for (const run of this.runs) {
+      if (run.status !== 'running' || !run.leaseUntil) continue;
+      if (Date.parse(run.leaseUntil) > now) continue;
+      const child = this.children.get(run.id);
+      if (child) this.kill(child);
+      run.cancelRequested = true;
+      void this.finish(run, 'failed', undefined, '租约到期,已强制终止');
+    }
   }
 
   /** 校验白名单条目的参数模板,在排队之前就失败。 */
@@ -182,6 +209,7 @@ export class HarnessRunner {
       cwd,
       createdAt: this.deps.now(),
       requestedBy: input.requestedBy,
+      rev: 1,
     };
     this.runs.push(run);
     await this.save();
@@ -208,6 +236,7 @@ export class HarnessRunner {
       createdAt: this.deps.now(),
       startedAt: this.deps.now(),
       requestedBy: input.requestedBy,
+      rev: 1,
     };
     this.runs.push(run);
     await this.save();
@@ -231,10 +260,13 @@ export class HarnessRunner {
     return { ...run };
   }
 
-  /** 人类批准一条待审运行并启动它。 */
-  async approve(id: string, actor: 'human'): Promise<HarnessRun> {
+  /** 人类批准一条待审运行并启动它。expectedRev 是面板渲染时看到的修订号,过期即拒。 */
+  async approve(id: string, actor: 'human', expectedRev?: number): Promise<HarnessRun> {
     if (actor !== 'human') throw new Error('只有人类可以批准 Harness 运行');
     const run = this.get(id);
+    if (expectedRev !== undefined && expectedRev !== run.rev) {
+      throw new Error(`[STALE_APPROVAL] 这条审批已过期(期望 rev ${expectedRev},当前 ${run.rev});请刷新面板后再试`);
+    }
     if (run.status !== 'pending-approval') throw new Error(`运行不在待审批状态:${run.status}`);
     const entry = this.deps.entries().find((e) => e.id === run.harnessId);
     if (!entry) throw new Error('该 Harness 已从白名单移除,无法执行');
@@ -308,6 +340,8 @@ export class HarnessRunner {
   private async execute(run: HarnessRun, entry: HarnessEntry): Promise<void> {
     run.status = 'running';
     run.startedAt = this.deps.now();
+    run.attempt = (run.attempt ?? 0) + 1;
+    this.bump(run);
     await this.save().catch(() => {});
     this.deps.emit(run);
 
@@ -317,6 +351,8 @@ export class HarnessRunner {
       return;
     }
     const timeout = entry.timeoutMs > 0 ? entry.timeoutMs : this.deps.timeoutMs();
+    // 租约 = 超时 + 宽限;即使取消逻辑失灵,到期也会被 sweep 强制终止。
+    run.leaseUntil = new Date(Date.now() + timeout + 60000).toISOString();
     const cap = Math.min(entry.maxOutputBytes > 0 ? entry.maxOutputBytes : this.deps.maxOutputBytes(), this.deps.maxOutputBytes());
     let stdout = '';
     let stderr = '';
@@ -482,8 +518,11 @@ export class HarnessRunner {
   }
 
   private async finish(run: HarnessRun, status: HarnessStatus, exitCode?: number, error?: string): Promise<void> {
+    // 已是终态(例如租约 sweep 先判了 failed)就不再被 close 回调改写。
+    if (['succeeded', 'failed', 'cancelled', 'interrupted'].includes(run.status) && run.endedAt) return;
     run.status = status;
     run.endedAt = this.deps.now();
+    this.bump(run);
     if (exitCode !== undefined) run.exitCode = exitCode;
     if (error) run.error = error;
     await this.save().catch(() => {});

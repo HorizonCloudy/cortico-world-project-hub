@@ -156,6 +156,20 @@ export class ProjectHubService {
     });
   }
 
+  /**
+   * 受保护资源:项目中枢自己的数据目录与部署配置不能经「项目空间」被读写。
+   * 否则一个把部署目录也纳管的项目就能删掉自己的审计、备份或配置(自锁死)。
+   */
+  private assertNotInternal(absPath: string): void {
+    const normalized = normalizePath(absPath);
+    if (isPathInside(this.store.root, normalized)) {
+      throw new Error('该路径属于项目中枢自身的数据(项目文件 / 审计 / 备份 / 回收站 / 经验卡),不能通过项目空间读写');
+    }
+    if (normalized === normalizePath(path.join(this.ctx.botDir, 'config.json'))) {
+      throw new Error('部署配置 config.json 不能通过项目空间修改;请在设置面板里改');
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 生命周期与事件
   // -------------------------------------------------------------------------
@@ -944,6 +958,8 @@ export class ProjectHubService {
     const cfg = this.cfg();
     const project = await this.store.get(id);
     const sandbox = this.sandbox();
+    const target = await sandbox.resolveForWrite(project.rootDir, rel, { createParents: true });
+    this.assertNotInternal(target.absolute);
     let existing: { sha256: string; text: string } | undefined;
     try {
       const file = await sandbox.readText(project.rootDir, rel, { maxChars: 10_000_000 });
@@ -979,6 +995,7 @@ export class ProjectHubService {
       throw new Error(`文档已被外部修改(当前 ${file.sha256.slice(0, 12)}…,期望 ${expectedSha256.slice(0, 12)}…)。请重新读取。`);
     }
     const resolved = await sandbox.resolveForRead(project.rootDir, rel);
+    this.assertNotInternal(resolved.absolute);
     const entry = await this.store.trash(project.id, resolved.absolute, `doc-delete:${rel}`);
     await this.store.update(
       project.id,
@@ -1187,8 +1204,8 @@ export class ProjectHubService {
     return run;
   }
 
-  async approveHarness(runId: string, actor: Actor): Promise<HarnessRun> {
-    const run = await this.runs.approve(runId, actor as 'human');
+  async approveHarness(runId: string, actor: Actor, expectedRev?: number): Promise<HarnessRun> {
+    const run = await this.runs.approve(runId, actor as 'human', expectedRev);
     await this.store.appendAudit({ ts: this.now(), actor: 'human', action: 'harness.approve', detail: runId, result: 'ok' });
     return run;
   }
@@ -1352,7 +1369,7 @@ export class ProjectHubService {
           requireApproval: this.cfg().harnessRequireApproval !== false,
         };
       case 'delegate.approve':
-        return this.approveHarness(str(0), 'human');
+        return this.approveHarness(str(0), 'human', typeof args[1] === 'number' ? args[1] : undefined);
       case 'delegate.deny':
         return this.denyHarness(str(0), 'human');
       case 'delegate.cancel':

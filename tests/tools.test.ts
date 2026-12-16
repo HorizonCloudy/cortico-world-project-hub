@@ -206,6 +206,23 @@ describe('AI 工具面', () => {
     expect((await svc.listExperience()).some((c) => c.id === card.id)).toBe(false);
   });
 
+  it('项目中枢自身数据受保护,不能经项目空间读写', async () => {
+    ctx.cfg.managedDirs = [scratch];
+    const deployment = join(scratch, 'deployment');
+    await mkdir(deployment, { recursive: true });
+    const project = JSON.parse(await call('proj_join', { name: '部署目录', rootDir: deployment })) as Project;
+    const internal = join(deployment, 'data', 'project-hub', 'audit.jsonl');
+    await mkdir(join(deployment, 'data', 'project-hub'), { recursive: true });
+    await writeFile(internal, 'x');
+    await expect(
+      call('proj_doc_write', { projectId: project.id, path: 'data/project-hub/audit.jsonl', content: 'y' }),
+    ).rejects.toThrow(/自身的数据/);
+    await expect(
+      call('proj_doc_delete', { projectId: project.id, path: 'data/project-hub/audit.jsonl' }),
+    ).rejects.toThrow(/自身的数据/);
+    expect(await readFile(internal, 'utf8')).toBe('x');
+  });
+
   it('提案账本:通过前必须有预测,裁决只能人类', async () => {
     const project = await makeProject();
     await call('proj_proposal_add', { projectId: project.id, title: '账本提案', body: '内容' });

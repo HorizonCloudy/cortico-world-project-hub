@@ -142,6 +142,15 @@ describe('HarnessRunner', () => {
     expect(done.error).toContain('超时');
   });
 
+  it('过期审批被拒(栅栏)', async () => {
+    const runner = new HarnessRunner(makeDeps());
+    const run = await runner.request({ harnessId: 'echo', prompt: 'x', requestedBy: 'ai' });
+    await expect(runner.approve(run.id, 'human', run.rev + 1)).rejects.toThrow(/STALE_APPROVAL/);
+    const approved = await runner.approve(run.id, 'human', run.rev);
+    expect(approved.status).toBe('running');
+    await waitFor(() => runner.status(run.id) as HarnessRun, isTerminal);
+  });
+
   it('重启后把 in-flight 记录标成 interrupted', async () => {
     const runsFile = join(scratch, 'runs.json');
     await writeFile(

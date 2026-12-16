@@ -1144,7 +1144,7 @@ function mountOverview(ctx) {
     const decide = async (ok) => {
       const agreed = await confirmAction(ctx, { title: ok ? t.approveRun : t.denyRun, body: ok ? t.confirmApprove(run.id) : t.confirmDeny(run.id), danger: !ok });
       if (!agreed) return;
-      const res = await call(ctx, t, ok ? 'approve' : 'deny', [run.id]);
+      const res = await call(ctx, t, ok ? 'approve' : 'deny', ok ? [run.id, run.rev] : [run.id]);
       if (res === undefined) return;
       toast(ctx, ok ? t.approveRun : t.denyRun, 'plain');
       closeModal();
