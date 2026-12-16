@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { newId, parseProject, summarize, type Project, type ProjectSummary } from './model.ts';
+import { writeJsonAtomic } from './persist.ts';
 
 export type AuditActor = 'ai' | 'human' | 'harness';
 
@@ -67,18 +68,6 @@ function safeId(id: string): string {
 
 function shortHash(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16);
-}
-
-async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  await fs.writeFile(tmp, JSON.stringify(value, null, 2), 'utf8');
-  try {
-    await fs.rename(tmp, file);
-  } catch (error) {
-    await fs.rm(tmp, { force: true }).catch(() => {});
-    throw error;
-  }
 }
 
 export class ProjectStore {

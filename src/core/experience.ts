@@ -9,6 +9,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { cleanText, newId } from './model.ts';
+import { writeJsonAtomic } from './persist.ts';
 
 export interface ExperienceHint {
   /** 错误码或工具名片段。 */
@@ -216,10 +217,7 @@ export class ExperienceStore {
 
   private async write(card: ExperienceCard): Promise<void> {
     await this.ensure();
-    const file = this.file(card.id);
-    const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}`;
-    await fs.writeFile(tmp, JSON.stringify(card, null, 2), 'utf8');
-    await fs.rename(tmp, file);
+    await writeJsonAtomic(this.file(card.id), card);
   }
 
   /** AI 提议一张卡:enabled 恒为 false,等人类在面板启用。 */

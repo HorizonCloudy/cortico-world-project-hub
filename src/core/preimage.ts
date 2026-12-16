@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomic } from './persist.ts';
 
 export type PreimageStatus = 'pending' | 'committed' | 'aborted' | 'undone';
 
@@ -143,10 +144,7 @@ export class PreimageLog {
     const blobPath = path.join(this.blobs, record.blobSha);
     const content = await fs.readFile(blobPath);
     const redo = await this.begin(record.projectId, record.targetPath, `undo:${id}`);
-    await fs.mkdir(path.dirname(record.targetPath), { recursive: true });
-    const tmp = `${record.targetPath}.tmp-undo-${process.pid}`;
-    await fs.writeFile(tmp, content);
-    await fs.rename(tmp, record.targetPath);
+    await writeFileAtomic(record.targetPath, content);
     if (redo) await this.mark(redo.id, 'committed', 'undo 前的现场');
     await this.mark(id, 'undone', 'restored');
     return { restoredTo: record.targetPath, redoId: redo?.id };

@@ -14,6 +14,7 @@ import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
 import type { HarnessEntryConfig } from '../config.ts';
 import { newId } from './model.ts';
+import { writeJsonAtomic } from './persist.ts';
 
 /** 清单条目的形状由配置层拥有(config.ts);这里用同义名,避免两份声明漂移。 */
 export type HarnessEntry = HarnessEntryConfig;
@@ -127,11 +128,7 @@ export class HarnessRunner {
   }
 
   private async save(): Promise<void> {
-    const file = this.deps.runsFile;
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}`;
-    await fs.writeFile(tmp, JSON.stringify(this.runs.slice(-MAX_RUNS), null, 2), 'utf8');
-    await fs.rename(tmp, file);
+    await writeJsonAtomic(this.deps.runsFile, this.runs.slice(-MAX_RUNS));
   }
 
   private get(id: string): HarnessRun {

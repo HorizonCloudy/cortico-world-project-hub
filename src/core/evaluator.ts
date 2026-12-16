@@ -14,6 +14,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { newId } from './model.ts';
 import { selectCards, type ExperienceCard } from './experience.ts';
+import { writeJsonAtomic } from './persist.ts';
 
 export interface EvalCase {
   id: string;
@@ -225,19 +226,12 @@ export class EvalStore {
     if (all.length >= EVAL_LIMITS.maxCases) throw new Error(`评估用例已达上限 ${EVAL_LIMITS.maxCases}`);
     if (all.some((c) => c.id === item.id)) throw new Error(`用例 id 已存在:${item.id}`);
     const next = [...all, item];
-    await fs.mkdir(this.dir, { recursive: true });
-    const tmp = `${this.casesFile}.tmp-${process.pid}`;
-    await fs.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8');
-    await fs.rename(tmp, this.casesFile);
+    await writeJsonAtomic(this.casesFile, next);
     return next;
   }
 
   async saveReport(report: EvalReport): Promise<void> {
-    await fs.mkdir(this.reportsDir, { recursive: true });
-    const file = path.join(this.reportsDir, `${report.cardId}.json`);
-    const tmp = `${file}.tmp-${process.pid}`;
-    await fs.writeFile(tmp, JSON.stringify(report, null, 2), 'utf8');
-    await fs.rename(tmp, file);
+    await writeJsonAtomic(path.join(this.reportsDir, `${report.cardId}.json`), report);
   }
 
   async report(cardId: string): Promise<EvalReport | undefined> {
