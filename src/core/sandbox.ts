@@ -293,6 +293,18 @@ export class Sandbox {
     const tmp = `${resolved.absolute}.tmp-${process.pid}-${Date.now().toString(36)}`;
     await fs.writeFile(tmp, data);
     try {
+      // TOCTOU 复检:realpath 检查之后、rename 之前,父目录或目标可能被换成链接。
+      const realParent = normalizePath(await fs.realpath(path.dirname(resolved.absolute)));
+      if (!isPathInside(resolved.root, realParent)) {
+        throw new SandboxError('写入前复检失败:父目录已逃出项目根,已中止');
+      }
+      try {
+        const lst = await fs.lstat(resolved.absolute);
+        if (lst.isSymbolicLink()) throw new SandboxError('写入前复检失败:目标变成了符号链接,已中止');
+      } catch (error) {
+        if (error instanceof SandboxError) throw error;
+        // ENOENT:目标仍是新文件。
+      }
       await fs.rename(tmp, resolved.absolute);
     } catch (error) {
       await fs.rm(tmp, { force: true }).catch(() => {});

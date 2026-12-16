@@ -41,6 +41,8 @@ export interface ProjectHubConfigSection {
   autoThinkMinIntervalSec: number;
   /** 人类纳管的根目录;AI 只能在这些目录之内读写。 */
   managedDirs: string[];
+  /** 在默认拒止表之外追加的路径模式(按路径段匹配,支持 *)。人类专属。 */
+  extraDenyPatterns: string[];
   /** 人类批准的外部 Harness 白名单。 */
   harnesses: HarnessEntryConfig[];
   /** 是否监控已登记文档的变化。 */
@@ -72,6 +74,7 @@ export const PROJECT_HUB_DEFAULTS: ProjectHubConfigSection = {
   autoThink: true,
   autoThinkMinIntervalSec: 300,
   managedDirs: [],
+  extraDenyPatterns: [],
   harnesses: [],
   docWatchEnabled: true,
   docWatchIntervalSec: 30,
@@ -90,6 +93,7 @@ export function projectHubDefaults(): ProjectHubConfigSection {
   return {
     ...PROJECT_HUB_DEFAULTS,
     managedDirs: [],
+    extraDenyPatterns: [],
     harnesses: [],
   };
 }

@@ -37,7 +37,7 @@ import {
   type StepStatus,
   type TodoStatus,
 } from './model.ts';
-import { Sandbox, SandboxError, isPathInside, normalizePath } from './sandbox.ts';
+import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, isPathInside, normalizePath } from './sandbox.ts';
 import {
   autoBlock,
   coopanionMd,
@@ -145,7 +145,11 @@ export class ProjectHubService {
 
   sandbox(): Sandbox {
     const cfg = this.cfg();
-    return new Sandbox({ roots: cfg.managedDirs ?? [], maxFileBytes: cfg.maxFileBytes });
+    return new Sandbox({
+      roots: cfg.managedDirs ?? [],
+      maxFileBytes: cfg.maxFileBytes,
+      denyPatterns: [...DEFAULT_DENY_PATTERNS, ...(cfg.extraDenyPatterns ?? [])],
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -156,6 +160,7 @@ export class ProjectHubService {
     this.host = host;
     await this.store.ensure();
     await this.store.pruneAudit(this.cfg().auditRetentionDays);
+    await this.store.reconcileAudit();
     await this.runs.load();
     const interrupted = await this.runs.resumeInterrupted();
     this.docs.start();

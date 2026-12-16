@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Project } from '../src/core/model.ts';
@@ -121,6 +121,26 @@ describe('ProjectStore', () => {
   it('坏 JSON fail-closed', async () => {
     await writeFile(join(dataDir, 'project-hub', 'projects', 'p_badbad00.json'), '{oops');
     await expect(store.get('p_badbad00')).rejects.toThrow(/不是合法 JSON/);
+  });
+
+  it('审计追加失败进待提交清单,重启后按文件哈希补记', async () => {
+    await store.create(sample());
+    const original = store.appendAudit.bind(store);
+    let failures = 2;
+    store.appendAudit = async (event) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('disk full');
+      }
+      return original(event);
+    };
+    await store.update('p_1234abcd', 1, (p) => {
+      p.name = 'Changed';
+    }, { actor: 'ai', action: 'project.update' });
+    await expect(access(join(dataDir, 'project-hub', 'audit.pending.jsonl'))).resolves.toBeUndefined();
+    const fresh = new ProjectStore({ dataDir });
+    expect(await fresh.reconcileAudit()).toEqual({ recovered: 1, conflicts: 0 });
+    expect((await fresh.readAudit(10)).some((e) => e.action === 'audit.recovered')).toBe(true);
   });
 
   it('审计按保留天数清理', async () => {

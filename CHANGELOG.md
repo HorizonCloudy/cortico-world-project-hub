@@ -4,6 +4,7 @@
 - 新工具 `proj_evolve`:追加经验、进化属性或 skill 编写记录。
 - `autoSyncDocs`(默认开):任务、步骤或项目属性变更后,自动刷新 `TODO.md`、`HANDOFF.md` 的自动区块;手写区不动。`THINKING.md` 只由 AI 的 `proj_think` 写入,不做自动同步。
 - `autoThink`(默认开):每轮结束由 `host.cognition` 按人设写一条反思到 `THINKING.md`(宿主没有该通道就不写;最小间隔 `autoThinkMinIntervalSec`,默认 300 秒)。
+- 加固:审计写失败进待提交清单并在重启后按文件哈希补记(P1);写入 rename 前复检父目录与目标链接(P2);`proj_doc_read` 描述写明默认 20000 字符上限(P3);新增人类专属 `extraDenyPatterns` 追加拒止规则(P4)。
 
 ## 0.0.1-Alpha2
 

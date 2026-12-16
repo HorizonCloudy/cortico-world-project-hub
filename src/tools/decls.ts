@@ -52,7 +52,7 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     parameters: schema({
       projectId,
       path: { type: 'string', description: 'Path relative to the project root.' },
-      maxChars: { type: 'integer', minimum: 100, maximum: 100000 },
+      maxChars: { type: 'integer', minimum: 100, maximum: 100000, description: 'Default 20000; longer text is truncated and the receipt says so.' },
     }, ['projectId', 'path']),
   },
   {

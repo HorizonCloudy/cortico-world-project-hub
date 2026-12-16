@@ -19,6 +19,8 @@ export interface AuditEvent {
   actor: AuditActor;
   action: string;
   projectId?: string;
+  /** 同一次写操作的关联 id;审计补记时据此对账。 */
+  opId?: string;
   detail?: string;
   beforeHash?: string;
   afterHash?: string;
@@ -198,6 +200,7 @@ export class ProjectStore {
         throw new RevisionConflictError(project.revision, expectedRevision);
       }
       const before = JSON.stringify(project);
+      const opId = newId('o');
       try {
         mutate(project);
         project.revision += 1;
@@ -205,11 +208,13 @@ export class ProjectStore {
         const next = parseProject(project);
         await writeJsonAtomic(this.file(id), next);
         if (meta.audit !== false) {
-          await this.appendAudit({
+          // 审计不是数据的一部分:追加失败时进待提交清单,重启后按文件哈希补记或标冲突。
+          await this.appendAuditSafe({
             ts: next.updatedAt,
             actor: meta.actor,
             action: meta.action,
             projectId: id,
+            opId,
             detail: meta.detail,
             beforeHash: shortHash(before),
             afterHash: shortHash(JSON.stringify(next)),
@@ -236,6 +241,75 @@ export class ProjectStore {
   async appendAudit(event: AuditEvent): Promise<void> {
     await fs.mkdir(this.root, { recursive: true });
     await fs.appendFile(this.auditFile, `${JSON.stringify(event)}\n`, 'utf8');
+  }
+
+  private get pendingAuditFile(): string {
+    return path.join(this.root, 'audit.pending.jsonl');
+  }
+
+  /** 审计追加:失败重试一次,仍失败就进待提交清单,不拖垮主操作。 */
+  async appendAuditSafe(event: AuditEvent): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await this.appendAudit(event);
+        return;
+      } catch {
+        // 重试或降级到待提交清单。
+      }
+    }
+    await fs.mkdir(this.root, { recursive: true });
+    await fs.appendFile(this.pendingAuditFile, `${JSON.stringify(event)}\n`, 'utf8');
+  }
+
+  /**
+   * 启动时核对上次没写成功的审计:按项目文件当前哈希判断改动是否已落盘。
+   * 对得上补记 `audit.recovered`;对不上记 `audit.conflict`。主审计仍写不了的条目保留待下次。
+   */
+  async reconcileAudit(): Promise<{ recovered: number; conflicts: number }> {
+    let raw = '';
+    try {
+      raw = await fs.readFile(this.pendingAuditFile, 'utf8');
+    } catch {
+      return { recovered: 0, conflicts: 0 };
+    }
+    const lines = raw.split('\n').filter((line) => line.trim());
+    if (!lines.length) return { recovered: 0, conflicts: 0 };
+    let recovered = 0;
+    let conflicts = 0;
+    const keep: string[] = [];
+    for (const line of lines) {
+      let entry: AuditEvent;
+      try {
+        entry = JSON.parse(line) as AuditEvent;
+      } catch {
+        continue;
+      }
+      let current: string | undefined;
+      try {
+        current = entry.projectId ? shortHash(JSON.stringify(await this.get(entry.projectId))) : undefined;
+      } catch {
+        current = undefined;
+      }
+      const match = !!current && !!entry.afterHash && current === entry.afterHash;
+      if (match) recovered += 1;
+      else conflicts += 1;
+      try {
+        await this.appendAudit({
+          ts: this.now(),
+          actor: 'harness',
+          action: match ? 'audit.recovered' : 'audit.conflict',
+          projectId: entry.projectId,
+          opId: entry.opId,
+          detail: `${entry.action}#${entry.opId ?? '?'}`,
+          afterHash: entry.afterHash,
+          result: match ? 'ok' : 'error',
+        });
+      } catch {
+        keep.push(line);
+      }
+    }
+    await fs.writeFile(this.pendingAuditFile, keep.length ? `${keep.join('\n')}\n` : '', 'utf8');
+    return { recovered, conflicts };
   }
 
   /** 最近 limit 条,新的在前;坏行跳过。 */
