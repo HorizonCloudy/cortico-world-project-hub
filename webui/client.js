@@ -2904,7 +2904,13 @@ function mountSettings(ctx) {
           await call(ctx, t, 'experienceRemove', [card.id]);
           render();
         });
-        row.append(txt, badge(ui, card.enabled ? L('已启用', 'Enabled') : L('待审', 'Proposed'), card.enabled ? 'on' : 'plain'), toggle, del);
+        const evaluate = button(ctx, L('评估', 'Evaluate'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
+          const report = await call(ctx, t, 'evalRun', [card.id]);
+          if (report === undefined) return;
+          ui.toast(report.pass ? L('评估通过', 'Evaluation passed') : `${L('评估未通过', 'Evaluation failed')}: ${report.reason}`, report.pass ? 'ok' : 'bad');
+          render();
+        });
+        row.append(txt, badge(ui, card.enabled ? L('已启用', 'Enabled') : L('待审', 'Proposed'), card.enabled ? 'on' : 'plain'), toggle, evaluate, del);
         list.append(row);
       }
     });

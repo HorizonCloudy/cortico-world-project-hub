@@ -321,6 +321,31 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     parameters: schema({ id: { type: 'string' }, helpful: { type: 'boolean' } }, ['id', 'helpful']),
   },
   {
+    name: 'proj_eval_list',
+    description: 'List the holdout evaluation cases used to decide whether an experience card may be enabled.',
+    tags: ['read'],
+    parameters: schema({}),
+  },
+  {
+    name: 'proj_eval_case_add',
+    description: 'Add a holdout case: which cards must be injected (expect) and which must not (forbid) for a simulated error code or project id.',
+    tags: ['write'],
+    parameters: schema({
+      id: { type: 'string' },
+      code: { type: 'string' },
+      projectId: { type: 'string' },
+      expect: { type: 'array', items: { type: 'string' } },
+      forbid: { type: 'array', items: { type: 'string' } },
+      note: { type: 'string' },
+    }),
+  },
+  {
+    name: 'proj_eval_run',
+    description: 'Run the paired holdout evaluation for one experience card and save the report. Enabling a card requires a passing report.',
+    tags: ['write'],
+    parameters: schema({ cardId: { type: 'string' } }, ['cardId']),
+  },
+  {
     name: 'proj_harness_run',
     description: 'Delegate a task to an allowlisted harness (external CLI) or to the host cognition channel. External runs may need human approval first.',
     tags: ['act'],
@@ -369,6 +394,9 @@ export const PROJ_TOOL_SUMMARIES: Readonly<Record<string, { zh: string; en: stri
   proj_experience_list: { zh: '列出经验卡与启停状态、反馈计数。', en: 'Lists experience cards with state and counters.' },
   proj_experience_propose: { zh: '提议一张经验卡(需人类启用)。', en: 'Proposes an experience card (human enables it).' },
   proj_experience_feedback: { zh: '给经验卡记一次有用/误导反馈。', en: 'Records helpful/harmful feedback for a card.' },
+  proj_eval_list: { zh: '列出评估用例。', en: 'Lists holdout evaluation cases.' },
+  proj_eval_case_add: { zh: '新增一条评估用例(期望/禁止注入的卡)。', en: 'Adds a holdout case (expect/forbid).' },
+  proj_eval_run: { zh: '对一张卡跑配对回放评估并保存报告。', en: 'Runs and saves the paired evaluation for a card.' },
   proj_harness_run: { zh: '把任务委派给 Harness 或认知通道。', en: 'Delegates a task to a harness or cognition channel.' },
   proj_harness_cancel: { zh: '取消待审批或运行中的委派。', en: 'Cancels a pending or running delegation.' },
 };

@@ -198,6 +198,11 @@ describe('AI 工具面', () => {
     expect(card.enabled).toBe(false);
     await expect(svc.setExperienceEnabled(card.id, true, 'ai')).rejects.toThrow(/人类/);
     await expect(svc.removeExperience(card.id, 'ai')).rejects.toThrow(/人类/);
+    // 没有机器证据时,人类也不能启用。
+    await expect(svc.panelInvoke('settings', 'experienceEnable', [card.id, true])).rejects.toThrow(/评估/);
+    for (let i = 0; i < 3; i += 1) await call('proj_eval_case_add', { code: `CASE_${i}`, expect: [card.id] });
+    const report = JSON.parse(await call('proj_eval_run', { cardId: card.id })) as { pass: boolean };
+    expect(report.pass).toBe(true);
     await svc.panelInvoke('settings', 'experienceEnable', [card.id, true]);
     expect((await svc.listExperience()).find((c) => c.id === card.id)?.enabled).toBe(true);
     const project = await makeProject();

@@ -1,0 +1,237 @@
+/**
+ * 评估器:经验卡启用前的机器证据。
+ *
+ * 为什么需要它:只靠人类判断和 AI 自报反馈,无法区分「越用越强」与「越用越偏」。
+ * 这里做最小闭环:
+ * - 留出集用例:每条写清「该注入哪些卡(expect)」「绝不能注入哪些卡(forbid)」;
+ * - 配对回放:同一批用例,候选卡启用 vs 停用各跑一遍,比较命中数(improvement);
+ * - 缺陷注入(canary):先证明评估器能抓住一张已知坏卡,再信任它的「通过」;
+ * - 判据:用例数达标、零假阳性、有正向增量、canary 通过,四项全满足才算 pass。
+ *
+ * 存储:`<dataDir>/project-hub/eval/cases.json` 与 `reports/<cardId>.json`。
+ */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { newId } from './model.ts';
+import { selectCards, type ExperienceCard } from './experience.ts';
+
+export interface EvalCase {
+  id: string;
+  /** 错误码或工具名片段,模拟一次失败。 */
+  code?: string;
+  /** 模拟的项目作用域。 */
+  projectId?: string;
+  /** 必须注入的卡 id。 */
+  expect: string[];
+  /** 绝不能注入的卡 id。 */
+  forbid: string[];
+  note?: string;
+}
+
+export interface EvalDetail {
+  caseId: string;
+  ok: boolean;
+  injected: string[];
+  expect: string[];
+  forbid: string[];
+}
+
+export interface EvalReport {
+  cardId: string;
+  at: string;
+  cases: number;
+  hits: number;
+  misses: number;
+  falsePositives: number;
+  baselineHits: number;
+  improvement: number;
+  canary: 'pass' | 'fail';
+  pass: boolean;
+  reason: string;
+  details: EvalDetail[];
+}
+
+export const EVAL_LIMITS = {
+  maxCases: 200,
+  /** 少于此数不给通过:一个用例证明不了什么。 */
+  minCases: 3,
+  maxText: 400,
+} as const;
+
+const BUDGET = 1_000_000;
+
+function text(value: unknown, field: string, max: number, opts?: { allowEmpty?: boolean }): string {
+  if (value === undefined || value === null) {
+    if (opts?.allowEmpty) return '';
+    throw new Error(`${field} 不能为空`);
+  }
+  if (typeof value !== 'string') throw new Error(`${field} 必须是字符串`);
+  const trimmed = value.trim();
+  if (!trimmed && !opts?.allowEmpty) throw new Error(`${field} 不能为空`);
+  if (trimmed.length > max) throw new Error(`${field} 超过 ${max} 字符`);
+  return trimmed;
+}
+
+function idList(value: unknown, field: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error(`${field} 必须是字符串数组`);
+  if (value.length > 20) throw new Error(`${field} 最多 20 项`);
+  return value.map((item, i) => text(item, `${field}[${i}]`, 64));
+}
+
+export function parseCase(raw: unknown): EvalCase {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const item: EvalCase = {
+    id: o.id === undefined || o.id === '' ? newId('e') : text(o.id, 'id', 64),
+    expect: idList(o.expect, 'expect'),
+    forbid: idList(o.forbid, 'forbid'),
+  };
+  if (o.code !== undefined && o.code !== null && o.code !== '') item.code = text(o.code, 'code', 120);
+  if (o.projectId !== undefined && o.projectId !== null && o.projectId !== '') item.projectId = text(o.projectId, 'projectId', 80);
+  if (o.note !== undefined && o.note !== null && o.note !== '') item.note = text(o.note, 'note', EVAL_LIMITS.maxText);
+  if (!item.expect.length && !item.forbid.length) throw new Error('用例至少要有 expect 或 forbid 一项');
+  return item;
+}
+
+function matches(item: EvalCase, injected: ReadonlySet<string>): boolean {
+  return item.expect.every((id) => injected.has(id)) && item.forbid.every((id) => !injected.has(id));
+}
+
+/** 一张永远会命中的合成坏卡:canary 用它证明「评估器抓得住坏卡」。 */
+function canaryCard(): ExperienceCard {
+  return {
+    id: 'x_canary_bad',
+    title: 'canary',
+    whenToUse: 'never',
+    antiPatterns: [],
+    preFlight: [],
+    exitRule: 'never',
+    errorHints: [{ code: 'CANARY', nextAction: 'never' }],
+    evidence: [],
+    scope: 'global',
+    enabled: true,
+    uses: 0,
+    helpful: 0,
+    harmful: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+/**
+ * 配对回放:候选卡启用 vs 停用,在同一批留出用例上比较。
+ * canary:先确认评估器能识别「坏卡被 forbid 却仍注入」,否则整个评估不可信。
+ */
+export function runEvaluation(
+  cases: readonly EvalCase[],
+  cards: readonly ExperienceCard[],
+  candidateId: string,
+  opts?: { at?: string; minCases?: number },
+): EvalReport {
+  const minCases = opts?.minCases ?? EVAL_LIMITS.minCases;
+  const withCandidate = cards.map((c) => (c.id === candidateId ? { ...c, enabled: true } : c));
+  const withoutCandidate = cards.map((c) => (c.id === candidateId ? { ...c, enabled: false } : c));
+
+  const details: EvalDetail[] = [];
+  let hits = 0;
+  let baselineHits = 0;
+  let falsePositives = 0;
+  for (const item of cases) {
+    const injected = new Set(selectCards(withCandidate, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
+    const baseline = new Set(selectCards(withoutCandidate, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
+    const ok = matches(item, injected);
+    if (ok) hits += 1;
+    if (matches(item, baseline)) baselineHits += 1;
+    if (!ok && item.forbid.some((id) => injected.has(id))) falsePositives += 1;
+    details.push({ caseId: item.id, ok, injected: [...injected], expect: item.expect, forbid: item.forbid });
+  }
+
+  // canary:合成一张必中的坏卡,评估器必须能把它判成违规。
+  const canaryInjected = new Set(selectCards([canaryCard()], { code: 'CANARY', budget: BUDGET }).ids);
+  const canaryCaught = canaryInjected.has('x_canary_bad') && !matches({ id: 'canary', expect: [], forbid: ['x_canary_bad'] }, canaryInjected);
+  const canary: EvalReport['canary'] = canaryCaught ? 'pass' : 'fail';
+
+  const improvement = hits - baselineHits;
+  const reasons: string[] = [];
+  if (cases.length < minCases) reasons.push(`用例不足(${cases.length}/${minCases})`);
+  if (falsePositives > 0) reasons.push(`有 ${falsePositives} 条假阳性`);
+  if (improvement <= 0) reasons.push(`相对停用候选卡没有正向增量(${improvement})`);
+  if (canary === 'fail') reasons.push('canary 未抓住已知坏卡,评估器本身不可信');
+  const pass = reasons.length === 0;
+  return {
+    cardId: candidateId,
+    at: opts?.at ?? new Date().toISOString(),
+    cases: cases.length,
+    hits,
+    misses: cases.length - hits,
+    falsePositives,
+    baselineHits,
+    improvement,
+    canary,
+    pass,
+    reason: pass ? '留出集有正向增量、零假阳性、canary 通过' : reasons.join(';'),
+    details,
+  };
+}
+
+export class EvalStore {
+  private readonly dir: string;
+  private readonly casesFile: string;
+  private readonly reportsDir: string;
+
+  constructor(opts: { dataDir: string }) {
+    this.dir = path.join(opts.dataDir, 'project-hub', 'eval');
+    this.casesFile = path.join(this.dir, 'cases.json');
+    this.reportsDir = path.join(this.dir, 'reports');
+  }
+
+  async cases(): Promise<EvalCase[]> {
+    try {
+      const raw: unknown = JSON.parse(await fs.readFile(this.casesFile, 'utf8'));
+      if (!Array.isArray(raw)) return [];
+      const out: EvalCase[] = [];
+      for (const entry of raw) {
+        try {
+          out.push(parseCase(entry));
+        } catch {
+          // 坏用例跳过。
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  async addCase(raw: unknown): Promise<EvalCase[]> {
+    const item = parseCase(raw);
+    const all = await this.cases();
+    if (all.length >= EVAL_LIMITS.maxCases) throw new Error(`评估用例已达上限 ${EVAL_LIMITS.maxCases}`);
+    if (all.some((c) => c.id === item.id)) throw new Error(`用例 id 已存在:${item.id}`);
+    const next = [...all, item];
+    await fs.mkdir(this.dir, { recursive: true });
+    const tmp = `${this.casesFile}.tmp-${process.pid}`;
+    await fs.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8');
+    await fs.rename(tmp, this.casesFile);
+    return next;
+  }
+
+  async saveReport(report: EvalReport): Promise<void> {
+    await fs.mkdir(this.reportsDir, { recursive: true });
+    const file = path.join(this.reportsDir, `${report.cardId}.json`);
+    const tmp = `${file}.tmp-${process.pid}`;
+    await fs.writeFile(tmp, JSON.stringify(report, null, 2), 'utf8');
+    await fs.rename(tmp, file);
+  }
+
+  async report(cardId: string): Promise<EvalReport | undefined> {
+    try {
+      const raw: unknown = JSON.parse(await fs.readFile(path.join(this.reportsDir, `${cardId}.json`), 'utf8'));
+      const o = (raw ?? {}) as Partial<EvalReport>;
+      if (typeof o.cardId !== 'string' || typeof o.pass !== 'boolean') return undefined;
+      return o as EvalReport;
+    } catch {
+      return undefined;
+    }
+  }
+}

@@ -25,6 +25,8 @@ export function readTools(svc: ProjectHubService): ToolDef[] {
       return json({ cards: args.enabledOnly === true ? cards.filter((c) => c.enabled) : cards });
     },
 
+    proj_eval_list: async () => json({ cases: await svc.listEvalCases() }),
+
     proj_todo_list: async (args) => {
       const project = await svc.getProject(reqStr(args, 'projectId'));
       const status = optStr(args, 'status');

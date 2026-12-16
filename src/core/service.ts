@@ -53,6 +53,7 @@ import {
 import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type TrashEntry } from './store.ts';
 import { ExperienceStore, selectCards, type ExperienceCard } from './experience.ts';
 import { PreimageLog, type PreimageRecord } from './preimage.ts';
+import { EvalStore, runEvaluation, type EvalCase, type EvalReport } from './evaluator.ts';
 
 export interface ServiceLog {
   info(message: string): void;
@@ -118,6 +119,7 @@ export class ProjectHubService {
   private readonly store: ProjectStore;
   private readonly experience: ExperienceStore;
   private readonly preimages: PreimageLog;
+  private readonly evaluator: EvalStore;
   private readonly runs: HarnessRunner;
   private readonly docs: DocMonitor;
   private host?: WorldHost;
@@ -131,6 +133,7 @@ export class ProjectHubService {
     this.store = new ProjectStore({ dataDir: ctx.dataDir });
     this.experience = new ExperienceStore({ dataDir: ctx.dataDir });
     this.preimages = new PreimageLog({ dataDir: ctx.dataDir });
+    this.evaluator = new EvalStore({ dataDir: ctx.dataDir });
     this.runs = new HarnessRunner({
       runsFile: path.join(ctx.dataDir, 'project-hub', 'harness', 'runs.json'),
       logDir: path.join(ctx.dataDir, 'project-hub', 'harness', 'logs'),
@@ -1187,10 +1190,26 @@ export class ProjectHubService {
     return card;
   }
 
-  async setExperienceEnabled(id: string, enabled: boolean, actor: Actor): Promise<ExperienceCard> {
+  async setExperienceEnabled(id: string, enabled: boolean, actor: Actor, opts?: { force?: boolean; reason?: string }): Promise<ExperienceCard> {
     if (actor !== 'human') throw new Error('启用或停用经验卡只能由人类在面板操作');
+    if (enabled) {
+      const report = await this.evaluator.report(id);
+      if (!report) throw new Error('启用前先跑评估(proj_eval_run):没有机器证据');
+      if (!report.pass && !opts?.force) {
+        throw new Error(`评估未通过:${report.reason}。确认要强制启用请再确认一次并写明原因`);
+      }
+      if (!report.pass && opts?.force && !String(opts.reason ?? '').trim()) {
+        throw new Error('强制启用必须写明原因');
+      }
+    }
     const card = await this.experience.setEnabled(id, enabled);
-    await this.store.appendAudit({ ts: this.now(), actor: 'human', action: enabled ? 'experience.enable' : 'experience.disable', detail: id, result: 'ok' });
+    await this.store.appendAudit({
+      ts: this.now(),
+      actor: 'human',
+      action: enabled ? 'experience.enable' : 'experience.disable',
+      detail: enabled && opts?.force ? `${id}(强制:${opts.reason})` : id,
+      result: 'ok',
+    });
     return card;
   }
 
@@ -1210,6 +1229,34 @@ export class ProjectHubService {
     return selected.text || undefined;
   }
 
+  // -------------------------------------------------------------------------
+  // 评估器(启用经验卡前的机器证据)
+  // -------------------------------------------------------------------------
+
+  async listEvalCases(): Promise<EvalCase[]> {
+    return this.evaluator.cases();
+  }
+
+  async addEvalCase(input: Record<string, unknown>, actor: Actor): Promise<EvalCase[]> {
+    const next = await this.evaluator.addCase(input);
+    await this.store.appendAudit({ ts: this.now(), actor, action: 'eval.case.add', result: 'ok' });
+    return next;
+  }
+
+  /** 对一张卡做配对回放并落盘报告;启用闸读这份报告。 */
+  async runEval(cardId: string, actor: Actor): Promise<EvalReport> {
+    const cards = await this.experience.list();
+    if (!cards.some((c) => c.id === cardId)) throw new Error(`经验卡不存在:${cardId}`);
+    const report = runEvaluation(await this.evaluator.cases(), cards, cardId, { at: this.now() });
+    await this.evaluator.saveReport(report);
+    await this.store.appendAudit({ ts: this.now(), actor, action: 'eval.run', detail: `${cardId}:${report.pass ? 'pass' : 'fail'}`, result: 'ok' });
+    return report;
+  }
+
+  async evalReport(cardId: string): Promise<EvalReport | undefined> {
+    return this.evaluator.report(cardId);
+  }
+
   /** 最近的写入前像,供面板一键撤销。 */
   async listUndo(): Promise<PreimageRecord[]> {
     const records = await this.preimages.list();
@@ -1224,8 +1271,7 @@ export class ProjectHubService {
     return result;
   }
 
-  /** 聚合遥测:只有数字与计数,不含正文、路径或参数。 */
-  async stats(): Promise<Record<string, number>> {
+  /** 聚合遥测:只有数字与计数,不含正文、路径或参数。 */  async stats(): Promise<Record<string, number>> {
     const projects = await this.store.list();
     const cards = await this.experience.list();
     const undo = await this.preimages.list();
@@ -1453,7 +1499,16 @@ export class ProjectHubService {
       case 'settings.experienceList':
         return this.listExperience();
       case 'settings.experienceEnable':
-        return this.setExperienceEnabled(str(0), args[1] === true, 'human');
+        return this.setExperienceEnabled(str(0), args[1] === true, 'human', {
+          force: args[2] === true,
+          reason: typeof args[3] === 'string' ? args[3] : undefined,
+        });
+      case 'settings.evalList':
+        return this.listEvalCases();
+      case 'settings.evalRun':
+        return this.runEval(str(0), 'human');
+      case 'settings.evalReport':
+        return (await this.evalReport(str(0))) ?? null;
       case 'settings.experienceRemove':
         await this.removeExperience(str(0), 'human');
         return { removed: true };
