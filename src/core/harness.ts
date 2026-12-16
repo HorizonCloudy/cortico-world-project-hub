@@ -12,19 +12,11 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
+import type { HarnessEntryConfig } from '../config.ts';
 import { newId } from './model.ts';
 
-export interface HarnessEntry {
-  id: string;
-  label: string;
-  command: string;
-  args: string[];
-  cwd: 'project' | 'managed';
-  timeoutMs: number;
-  maxOutputBytes: number;
-  envAllow: string[];
-  stdinPrompt: boolean;
-}
+/** 清单条目的形状由配置层拥有(config.ts);这里用同义名,避免两份声明漂移。 */
+export type HarnessEntry = HarnessEntryConfig;
 
 export type HarnessStatus =
   | 'pending-approval'
