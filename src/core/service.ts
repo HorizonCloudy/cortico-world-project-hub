@@ -29,7 +29,6 @@ import {
   newId,
   parseProject,
   type Actor,
-  type DocRef,
   type Priority,
   type Project,
   type ProjectSummary,
@@ -495,7 +494,7 @@ export class ProjectHubService {
   }
 
   /** 往 THINKING.md 追加一条思考日记(文件不存在就初始化)。 */
-  async appendThinking(id: string, input: { text: unknown; title?: unknown }, actor: Actor): Promise<{ path: string; bytes: number }> {
+  async appendThinking(id: string, input: { text: unknown; title?: unknown }): Promise<{ path: string; bytes: number }> {
     this.rateLimit();
     const project = await this.store.get(id);
     const text = cleanText(input.text, LIMITS.body, '思考内容');
@@ -563,7 +562,7 @@ export class ProjectHubService {
   }
 
   /** 往 COOPANION.md 追加记录:kind=user(用户所写)或 association(Coopanion 联想)。 */
-  async appendCoopNote(id: string, input: { kind: unknown; text: unknown }, actor: Actor): Promise<{ path: string; bytes: number }> {
+  async appendCoopNote(id: string, input: { kind: unknown; text: unknown }): Promise<{ path: string; bytes: number }> {
     this.rateLimit();
     const project = await this.store.get(id);
     const kind = input.kind === 'user' ? 'user' : input.kind === 'association' ? 'association' : null;
@@ -575,7 +574,7 @@ export class ProjectHubService {
   }
 
   /** 往 EVOLUTION.md 追加:经验总结(lesson)、进化属性(trait)或 skill 编写(skill)。 */
-  async appendEvolution(id: string, input: { kind: unknown; text: unknown; title?: unknown }, actor: Actor): Promise<{ path: string; bytes: number }> {
+  async appendEvolution(id: string, input: { kind: unknown; text: unknown; title?: unknown }): Promise<{ path: string; bytes: number }> {
     this.rateLimit();
     const project = await this.store.get(id);
     const kind = input.kind === 'lesson' || input.kind === 'trait' || input.kind === 'skill' ? input.kind : null;

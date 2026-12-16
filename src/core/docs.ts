@@ -107,7 +107,7 @@ export class DocMonitor {
   }
 
   /** 立即扫一次;重入时排队再扫一次。 */
-  async scan(reason: string): Promise<DocChange[]> {
+  async scan(_reason: string): Promise<DocChange[]> {
     if (this.stopped) return [];
     if (this.scanning) {
       this.wanted = true;
