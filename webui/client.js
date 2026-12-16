@@ -2913,6 +2913,26 @@ function mountSettings(ctx) {
         row.append(txt, badge(ui, card.enabled ? L('已启用', 'Enabled') : L('待审', 'Proposed'), card.enabled ? 'on' : 'plain'), toggle, evaluate, del);
         list.append(row);
       }
+      const form = h(ui, 'div', 'ph-row');
+      const codeInput = textInput(ui, '', L('错误码/场景', 'Error code'));
+      const expectInput = textInput(ui, '', L('必须注入的卡 id(逗号分隔)', 'Expect card ids'));
+      const forbidInput = textInput(ui, '', L('禁止注入的卡 id', 'Forbid card ids'));
+      form.append(
+        codeInput,
+        expectInput,
+        forbidInput,
+        button(ctx, L('添加用例', 'Add case'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
+          const split = (value) => String(value).split(',').map((x) => x.trim()).filter(Boolean);
+          const res = await call(ctx, t, 'evalCaseAdd', [
+            { code: codeInput.value.trim(), expect: split(expectInput.value), forbid: split(forbidInput.value) },
+          ]);
+          if (res !== undefined) {
+            ui.toast(L('已添加', 'Added'), 'ok');
+            render();
+          }
+        }),
+      );
+      list.append(form);
     });
     return sec;
   }

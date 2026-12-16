@@ -138,8 +138,6 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
     proj_experience_feedback: async (args) =>
       json(await svc.experienceFeedback(reqStr(args, 'id'), args.helpful === true)),
 
-    proj_eval_case_add: async (args) => json(await svc.addEvalCase(args, 'ai')),
-
     proj_eval_run: async (args) => json(await svc.runEval(reqStr(args, 'cardId'), 'ai')),
   });
 }

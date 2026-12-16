@@ -1065,48 +1065,6 @@
       }
     },
     {
-      "name": "proj_eval_case_add",
-      "description": "Add a holdout case: which cards must be injected (expect) and which must not (forbid) for a simulated error code or project id.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "code": {
-            "type": "string"
-          },
-          "projectId": {
-            "type": "string"
-          },
-          "expect": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "forbid": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "note": {
-            "type": "string"
-          }
-        },
-        "required": []
-      },
-      "tags": [
-        "write"
-      ],
-      "summary": {
-        "zh": "新增一条评估用例(期望/禁止注入的卡)。",
-        "en": "Adds a holdout case (expect/forbid)."
-      }
-    },
-    {
       "name": "proj_eval_run",
       "description": "Run the paired holdout evaluation for one experience card and save the report. Enabling a card requires a passing report.",
       "parameters": {

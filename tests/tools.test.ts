@@ -200,7 +200,7 @@ describe('AI 工具面', () => {
     await expect(svc.removeExperience(card.id, 'ai')).rejects.toThrow(/人类/);
     // 没有机器证据时,人类也不能启用。
     await expect(svc.panelInvoke('settings', 'experienceEnable', [card.id, true])).rejects.toThrow(/评估/);
-    for (let i = 0; i < 3; i += 1) await call('proj_eval_case_add', { code: `CASE_${i}`, expect: [card.id] });
+    for (let i = 0; i < 3; i += 1) await svc.panelInvoke('settings', 'evalCaseAdd', [{ code: `CASE_${i}`, expect: [card.id] }]);
     const report = JSON.parse(await call('proj_eval_run', { cardId: card.id })) as { pass: boolean };
     expect(report.pass).toBe(true);
     await svc.panelInvoke('settings', 'experienceEnable', [card.id, true]);

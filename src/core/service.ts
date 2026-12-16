@@ -1505,6 +1505,9 @@ export class ProjectHubService {
         });
       case 'settings.evalList':
         return this.listEvalCases();
+      case 'settings.evalCaseAdd':
+        // 评估用例是「证据」:只由人类添加,否则 AI 能给自己造出通过的报告。
+        return this.addEvalCase(obj(0), 'human');
       case 'settings.evalRun':
         return this.runEval(str(0), 'human');
       case 'settings.evalReport':
