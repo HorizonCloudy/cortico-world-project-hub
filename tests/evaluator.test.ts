@@ -56,6 +56,15 @@ describe('评估器', () => {
     expect(report.improvement).toBe(3);
   });
 
+  it('组合检查:已启用的卡叠加后违规 → 不给通过', () => {
+    const cases: EvalCase[] = [...expectOnly(3), { id: 'combo', code: 'C', expect: [], forbid: ['x_2'] }];
+    const cards = [card('x_1'), card('x_2', { enabled: true })];
+    const report = runEvaluation(cases, cards, 'x_1');
+    expect(report.composition.pass).toBe(false);
+    expect(report.pass).toBe(false);
+    expect(report.reason).toContain('组合');
+  });
+
   it('作用域不匹配的卡不会注入', () => {
     const cases: EvalCase[] = expectOnly(3).map((c) => ({ ...c, projectId: 'p_other' }));
     const report = runEvaluation(cases, [card('x_1', { scope: 'p_mine' })], 'x_1');

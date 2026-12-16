@@ -46,6 +46,8 @@ export interface EvalReport {
   baselineHits: number;
   improvement: number;
   canary: 'pass' | 'fail';
+  /** 组合检查:把已启用的卡与候选卡同时注入后,是否出现 forbid 违规。 */
+  composition: { falsePositives: number; pass: boolean };
   pass: boolean;
   reason: string;
   details: EvalDetail[];
@@ -140,11 +142,23 @@ export function runEvaluation(
     const injected = new Set(selectCards(withCandidate, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
     const baseline = new Set(selectCards(withoutCandidate, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
     const ok = matches(item, injected);
+    const base = matches(item, baseline);
     if (ok) hits += 1;
-    if (matches(item, baseline)) baselineHits += 1;
-    if (!ok && item.forbid.some((id) => injected.has(id))) falsePositives += 1;
+    if (base) baselineHits += 1;
+    // 只算候选卡**新引入**的违规:基线本来就违反的,不记在候选卡头上(由组合检查负责)。
+    if (!ok && item.forbid.some((id) => injected.has(id)) && !item.forbid.some((id) => baseline.has(id))) falsePositives += 1;
     details.push({ caseId: item.id, ok, injected: [...injected], expect: item.expect, forbid: item.forbid });
   }
+
+  // 组合检查:已启用的卡全部生效,再叠加候选卡。单卡安全不等于组合安全。
+  const enabledIds = new Set(cards.filter((c) => c.enabled).map((c) => c.id));
+  const composed = cards.map((c) => ({ ...c, enabled: enabledIds.has(c.id) || c.id === candidateId }));
+  let compositionFalsePositives = 0;
+  for (const item of cases) {
+    const injected = new Set(selectCards(composed, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
+    if (item.forbid.some((id) => injected.has(id))) compositionFalsePositives += 1;
+  }
+  const compositionPass = compositionFalsePositives === 0;
 
   // canary:合成一张必中的坏卡,评估器必须能把它判成违规。
   const canaryInjected = new Set(selectCards([canaryCard()], { code: 'CANARY', budget: BUDGET }).ids);
@@ -155,6 +169,7 @@ export function runEvaluation(
   const reasons: string[] = [];
   if (cases.length < minCases) reasons.push(`用例不足(${cases.length}/${minCases})`);
   if (falsePositives > 0) reasons.push(`有 ${falsePositives} 条假阳性`);
+  if (!compositionPass) reasons.push(`组合检查发现 ${compositionFalsePositives} 条冲突(已启用的卡叠加后违规)`);
   if (improvement <= 0) reasons.push(`相对停用候选卡没有正向增量(${improvement})`);
   if (canary === 'fail') reasons.push('canary 未抓住已知坏卡,评估器本身不可信');
   const pass = reasons.length === 0;
@@ -168,6 +183,7 @@ export function runEvaluation(
     baselineHits,
     improvement,
     canary,
+    composition: { falsePositives: compositionFalsePositives, pass: compositionPass },
     pass,
     reason: pass ? '留出集有正向增量、零假阳性、canary 通过' : reasons.join(';'),
     details,
