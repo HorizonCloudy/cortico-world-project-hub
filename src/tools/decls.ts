@@ -308,6 +308,10 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
         },
       },
       evidence: { type: 'array', items: { type: 'string' } },
+      scope: { type: 'string', description: 'global (default) or a project id; cards never leak across projects.' },
+      expiresAt: { type: 'string', description: 'ISO time after which the card is no longer injected.' },
+      supersedes: { type: 'string', description: 'Id of the older card this one replaces.' },
+      source: { type: 'string', description: 'Where the evidence came from (audit entry, harness run id).' },
     }, ['title', 'whenToUse', 'exitRule']),
   },
   {

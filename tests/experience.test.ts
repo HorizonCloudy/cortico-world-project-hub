@@ -72,6 +72,21 @@ describe('经验卡', () => {
     expect(selectCards(await store.list(), { code: 'E_LOCKED' }).ids).not.toContain(a.id);
   });
 
+  it('作用域与过期:别的项目的卡不注入,过期卡不注入', async () => {
+    const a = await store.propose({ ...base(1), scope: 'p_A' }, 'ai');
+    const b = await store.propose({ ...base(2), scope: 'p_B' }, 'ai');
+    const c = await store.propose({ ...base(3), expiresAt: '2020-01-01T00:00:00Z' }, 'ai');
+    for (const card of [a, b, c]) await store.setEnabled(card.id, true);
+    const cards = await store.list();
+    const inA = selectCards(cards, { projectId: 'p_A' }).ids;
+    expect(inA).toContain(a.id);
+    expect(inA).not.toContain(b.id);
+    expect(inA).not.toContain(c.id);
+    expect(selectCards(cards, { projectId: 'p_B' }).ids).toContain(b.id);
+    // 不传项目时是面板的全局视图。
+    expect(selectCards(cards).ids).toContain(b.id);
+  });
+
   it('坏卡 fail-closed', () => {
     expect(() => parseCard({ id: 'x', title: '' })).toThrow();
     expect(() => parseCard({ id: 'x', title: 't', whenToUse: 'w', exitRule: 'e' })).toThrow();

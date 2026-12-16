@@ -16,7 +16,7 @@ export function readTools(svc: ProjectHubService): ToolDef[] {
 
     proj_show: async (args) => {
       const project = await svc.getProject(reqStr(args, 'projectId'));
-      const hint = await svc.experienceHint();
+      const hint = await svc.experienceHint(undefined, project.id);
       return json(project) + (hint ? `\n\n[经验卡提示 · 人类审核过的]\n${hint}` : '');
     },
 

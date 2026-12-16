@@ -2892,7 +2892,7 @@ function mountSettings(ctx) {
         const txt = h(ui, 'div', 'ph-listrow__text');
         txt.append(
           h(ui, 'div', 'ph-listrow__title', card.title),
-          h(ui, 'div', 'ph-listrow__meta', `${L('有用', 'helpful')} ${card.helpful} / ${L('误导', 'harmful')} ${card.harmful} · ${card.whenToUse}`),
+          h(ui, 'div', 'ph-listrow__meta', `${L('有用', 'helpful')} ${card.helpful} / ${L('误导', 'harmful')} ${card.harmful} · ${card.scope === 'global' ? L('全局', 'global') : card.scope} · ${card.whenToUse}`),
         );
         const toggle = button(ctx, card.enabled ? L('停用', 'Disable') : L('启用', 'Enable'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
           await call(ctx, t, 'experienceEnable', [card.id, !card.enabled]);

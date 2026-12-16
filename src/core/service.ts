@@ -1205,8 +1205,8 @@ export class ProjectHubService {
   }
 
   /** 供工具回执注入的紧凑提示;没有启用卡时返回 undefined。 */
-  async experienceHint(code?: string): Promise<string | undefined> {
-    const selected = selectCards(await this.experience.list(), { code });
+  async experienceHint(code?: string, projectId?: string): Promise<string | undefined> {
+    const selected = selectCards(await this.experience.list(), { code, projectId });
     return selected.text || undefined;
   }
 

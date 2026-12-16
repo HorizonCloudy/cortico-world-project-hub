@@ -27,6 +27,14 @@ export interface ExperienceCard {
   exitRule: string;
   errorHints: ExperienceHint[];
   evidence: string[];
+  /** 作用域:`global` 或某个项目 id;跨项目不许串味。 */
+  scope: string;
+  /** 被这张卡取代的旧卡 id(替代链,不删除历史)。 */
+  supersedes?: string;
+  /** 过期时间(ISO);过期后不再注入。 */
+  expiresAt?: string;
+  /** 来源(证据出处,如审计条目或 Harness 运行 id)。 */
+  source?: string;
   /** 只有人类能改。 */
   enabled: boolean;
   uses: number;
@@ -99,6 +107,7 @@ export function parseCard(raw: unknown): ExperienceCard {
     exitRule: str(o.exitRule, 'exitRule', EXPERIENCE_LIMITS.maxText),
     errorHints: parseHints(o.errorHints),
     evidence: strList(o.evidence, 'evidence', EXPERIENCE_LIMITS.maxList),
+    scope: typeof o.scope === 'string' && o.scope.trim() ? str(o.scope, 'scope', 80) : 'global',
     enabled: o.enabled === true,
     uses: Number.isFinite(o.uses) ? Math.max(0, Math.floor(Number(o.uses))) : 0,
     helpful: Number.isFinite(o.helpful) ? Math.max(0, Math.floor(Number(o.helpful))) : 0,
@@ -108,6 +117,15 @@ export function parseCard(raw: unknown): ExperienceCard {
   };
   if (o.goldenRecipe !== undefined && o.goldenRecipe !== null && o.goldenRecipe !== '') {
     card.goldenRecipe = str(o.goldenRecipe, 'goldenRecipe', EXPERIENCE_LIMITS.maxText);
+  }
+  const supersedes = o.supersedes === undefined || o.supersedes === null || o.supersedes === '' ? undefined : str(o.supersedes, 'supersedes', 64);
+  if (supersedes) card.supersedes = supersedes;
+  const source = o.source === undefined || o.source === null || o.source === '' ? undefined : str(o.source, 'source', 200);
+  if (source) card.source = source;
+  if (o.expiresAt !== undefined && o.expiresAt !== null && o.expiresAt !== '') {
+    const expiresAt = str(o.expiresAt, 'expiresAt', 64);
+    if (Number.isNaN(Date.parse(expiresAt))) throw new ExperienceError('expiresAt 不是合法时间');
+    card.expiresAt = expiresAt;
   }
   return card;
 }
@@ -124,9 +142,15 @@ export function formatCard(card: ExperienceCard): string {
 }
 
 /** 按错误码挑最相关的卡,再按 token 预算截断;返回可注入的文本与用掉的卡 id。 */
-export function selectCards(cards: readonly ExperienceCard[], opts?: { code?: string; budget?: number }): { text: string; ids: string[] } {
+export function selectCards(cards: readonly ExperienceCard[], opts?: { code?: string; projectId?: string; budget?: number }): { text: string; ids: string[] } {
   const budget = opts?.budget ?? EXPERIENCE_LIMITS.injectTokenBudget;
-  const enabled = cards.filter((c) => c.enabled);
+  const now = Date.now();
+  const enabled = cards.filter(
+    (c) =>
+      c.enabled &&
+      (!c.expiresAt || Date.parse(c.expiresAt) > now) &&
+      (!opts?.projectId || c.scope === 'global' || c.scope === opts.projectId),
+  );
   const ranked = [...enabled].sort((a, b) => {
     const hitA = opts?.code && a.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
     const hitB = opts?.code && b.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
@@ -205,25 +229,27 @@ export class ExperienceStore {
       throw new ExperienceError(`经验卡已达上限 ${EXPERIENCE_LIMITS.maxCards};请人类先清理或退役旧卡`);
     }
     const now = this.now();
-    const card: ExperienceCard = {
+    const card = parseCard({
       id: newId('x'),
-      title: str(input.title, 'title', EXPERIENCE_LIMITS.maxTitle),
-      whenToUse: str(input.whenToUse, 'whenToUse', EXPERIENCE_LIMITS.maxText),
-      antiPatterns: strList(input.antiPatterns, 'antiPatterns', EXPERIENCE_LIMITS.maxList),
-      preFlight: strList(input.preFlight, 'preFlight', EXPERIENCE_LIMITS.maxList),
-      exitRule: str(input.exitRule, 'exitRule', EXPERIENCE_LIMITS.maxText),
-      errorHints: parseHints(input.errorHints),
-      evidence: strList(input.evidence, 'evidence', EXPERIENCE_LIMITS.maxList),
+      title: input.title,
+      whenToUse: input.whenToUse,
+      antiPatterns: input.antiPatterns,
+      preFlight: input.preFlight,
+      goldenRecipe: input.goldenRecipe,
+      exitRule: input.exitRule,
+      errorHints: input.errorHints,
+      evidence: input.evidence,
+      scope: input.scope,
+      supersedes: input.supersedes,
+      expiresAt: input.expiresAt,
+      source: input.source,
       enabled: false,
       uses: 0,
       helpful: 0,
       harmful: 0,
       createdAt: now,
       updatedAt: now,
-    };
-    if (input.goldenRecipe !== undefined && input.goldenRecipe !== null && input.goldenRecipe !== '') {
-      card.goldenRecipe = str(input.goldenRecipe, 'goldenRecipe', EXPERIENCE_LIMITS.maxText);
-    }
+    });
     // 与已有卡标题重复时不拒绝,但要求证据里能看出区别:这里只做精确标题去重。
     if (cards.some((c) => c.title === card.title)) throw new ExperienceError(`已有同名经验卡:${card.title}`);
     await this.write(card);
