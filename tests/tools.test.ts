@@ -8,7 +8,7 @@ import type { WorldContext } from 'cortico/world.ts';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
 import { PROJECT_HUB } from '../src/definition.ts';
 import type { ProjectHubConfigSection } from '../src/config.ts';
-import { ProjectHubService } from '../src/core/service.ts';
+import { PANEL_ALIASES, ProjectHubService } from '../src/core/service.ts';
 import type { Project } from '../src/core/model.ts';
 
 let scratch: string;
@@ -226,6 +226,16 @@ describe('AI 工具面', () => {
       call('proj_doc_delete', { projectId: project.id, path: 'data/project-hub/audit.jsonl' }),
     ).rejects.toThrow(/自身的数据/);
     expect(await readFile(internal, 'utf8')).toBe('x');
+  });
+
+  it('面板别名都解析到真实路由', async () => {
+    for (const alias of Object.keys(PANEL_ALIASES)) {
+      // purgeTrash 没有参数,调用即执行;它由面板备份/回收站用例单独覆盖。
+      if (alias === 'settings.purgeTrash') continue;
+      const [panel, method] = alias.split('.');
+      // 空参数会在第一个 str(0) 处失败,证明别名确实落到了一条真实路由上。
+      await expect(svc.panelInvoke(panel!, method!, [])).rejects.toThrow(/参数 0 必须是字符串/);
+    }
   });
 
   it('提案账本:通过前必须有预测,裁决只能人类', async () => {

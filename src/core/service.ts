@@ -60,6 +60,23 @@ export interface ServiceLog {
   error(message: string): void;
 }
 
+/**
+ * 面板路由别名:同一个处理者的不同入口按数据归一,不再复制 case。
+ * 值是规范路由 `<panel>.<method>`。
+ */
+export const PANEL_ALIASES: Readonly<Record<string, string>> = {
+  'overview.addManagedDir': 'settings.addManagedDir',
+  'overview.updateProposal': 'project.updateProposal',
+  'overview.decideProposal': 'project.decideProposal',
+  'overview.updateTodo': 'project.updateTodo',
+  'overview.completeTodo': 'project.completeTodo',
+  'overview.approve': 'delegate.approve',
+  'overview.deny': 'delegate.deny',
+  'settings.restoreBackup': 'project.restoreBackup',
+  'settings.restoreTrash': 'project.restoreTrash',
+  'settings.purgeTrash': 'project.purgeTrash',
+};
+
 const silentLog: ServiceLog = { info() {}, warn() {}, error() {} };
 
 export interface DocReadResult {
@@ -1322,7 +1339,8 @@ export class ProjectHubService {
       if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`参数 ${i} 必须是对象`);
       return v as Record<string, unknown>;
     };
-    switch (`${panel}.${method}`) {
+    const canonical = PANEL_ALIASES[`${panel}.${method}`] ?? `${panel}.${method}`;
+    switch (canonical) {
       // 总览
       case 'overview.state':
         return this.overview();
@@ -1332,20 +1350,6 @@ export class ProjectHubService {
         return this.createProject(obj(0) as { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, 'human');
       case 'overview.join':
         return this.joinProject(obj(0) as { name: unknown; summary?: unknown; rootDir: unknown; tags?: unknown }, 'human');
-      case 'overview.addManagedDir':
-        return this.addManagedDir(str(0), 'human');
-      case 'overview.updateProposal':
-        return this.updateProposal(str(0), str(1), obj(2) as { title?: unknown; body?: unknown; status?: unknown }, 'human');
-      case 'overview.decideProposal':
-        return this.decideProposal(str(0), str(1), args[2] === 'rejected' ? 'rejected' : 'approved', str(3), 'human');
-      case 'overview.updateTodo':
-        return this.updateTodo(str(0), str(1), obj(2) as { title?: unknown; detail?: unknown; status?: unknown; priority?: unknown; stepId?: unknown }, 'human');
-      case 'overview.completeTodo':
-        return this.completeTodo(str(0), str(1), typeof args[2] === 'string' ? args[2] : undefined, 'human');
-      case 'overview.approve':
-        return this.approveHarness(str(0), 'human');
-      case 'overview.deny':
-        return this.denyHarness(str(0), 'human');
       case 'overview.activity':
         return this.activity(typeof args[0] === 'string' ? str(0) : undefined, typeof args[1] === 'number' ? args[1] : 20);
       // 项目
@@ -1421,12 +1425,6 @@ export class ProjectHubService {
         return this.addHarness(obj(0), 'human');
       case 'settings.removeHarness':
         return this.removeHarness(str(0), 'human');
-      case 'settings.restoreBackup':
-        return this.store.restoreBackup(str(0));
-      case 'settings.restoreTrash':
-        return this.store.restoreTrash(str(0));
-      case 'settings.purgeTrash':
-        return { purged: await this.store.purgeTrash() };
       case 'settings.audit':
         return this.activity(undefined, typeof args[0] === 'number' ? args[0] : 100);
       case 'settings.experienceList':
