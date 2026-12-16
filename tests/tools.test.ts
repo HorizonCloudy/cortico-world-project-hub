@@ -78,11 +78,11 @@ describe('AI 工具面', () => {
 
   it('文档:写→改(有备份)→读(加入监控)', async () => {
     const project = await makeProject();
-    const first = JSON.parse(await call('proj_doc_write', { projectId: project.id, path: 'notes/a.md', content: 'v1' })) as { existed: boolean; backupId?: string };
+    const first = JSON.parse(await call('proj_doc_write', { projectId: project.id, path: 'notes/a.md', content: 'v1' })) as { existed: boolean; undoId?: string };
     expect(first.existed).toBe(false);
-    const second = JSON.parse(await call('proj_doc_write', { projectId: project.id, path: 'notes/a.md', content: 'v2' })) as { existed: boolean; backupId?: string };
+    const second = JSON.parse(await call('proj_doc_write', { projectId: project.id, path: 'notes/a.md', content: 'v2' })) as { existed: boolean; undoId?: string };
     expect(second.existed).toBe(true);
-    expect(second.backupId).toBeTruthy();
+    expect(second.undoId).toBeTruthy();
     const read = await call('proj_doc_read', { projectId: project.id, path: 'notes/a.md' });
     expect(read).toContain('v2');
     expect(read).toContain('UNTRUSTED DOCUMENT DATA');

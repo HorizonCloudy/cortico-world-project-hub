@@ -1873,7 +1873,7 @@ function mountProject(ctx) {
       button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
   }
 
-  function openDataModal(kind) {
+  async function openDataModal(kind) {
     if (!project) return;
     const titles = { backups: t.backupModalTitle, trash: t.trashModalTitle, activity: t.activityModalTitle };
     const m = showModal(titles[kind] || t.dataTitle, { wide: true });
@@ -1887,6 +1887,28 @@ function mountProject(ctx) {
       return;
     }
     if (kind === 'backups') {
+      const undoList = await quiet(ctx, 'listUndo', [], []);
+      holder.append(h(ui, 'div', 'ph-subsection__title', L('最近写入(可撤销)', 'Recent writes (undo)')));
+      if (!Array.isArray(undoList) || !undoList.length) {
+        holder.append(h(ui, 'div', 'ph-placeholder', L('没有可撤销的写入', 'Nothing to undo')));
+      } else {
+        for (const u of undoList) {
+          const row = h(ui, 'div', 'ph-listrow');
+          const txt = h(ui, 'div', 'ph-listrow__text');
+          txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', u.targetPath), h(ui, 'div', 'ph-listrow__meta', `${u.ts} · ${u.status}`));
+          row.append(txt, button(ctx, L('撤销', 'Undo'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
+            const ok = await confirmAction(ctx, { title: L('撤销写入', 'Undo write'), body: u.targetPath, danger: true });
+            if (!ok) return;
+            const res = await call(ctx, t, 'undo', [u.id]);
+            if (res === undefined) return;
+            toast(ctx, L('已撤销', 'Undone'), 'plain');
+            closeModal();
+            await loadProject();
+          }));
+          holder.append(row);
+        }
+      }
+      holder.append(h(ui, 'div', 'ph-subsection__title', t.backupModalTitle));
       if (!backups.length) holder.append(h(ui, 'div', 'ph-placeholder', t.noBackups));
       else for (const b of [...backups].reverse()) {
         const row = h(ui, 'div', 'ph-listrow');

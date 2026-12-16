@@ -38,7 +38,7 @@ import {
   type StepStatus,
   type TodoStatus,
 } from './model.ts';
-import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, isPathInside, normalizePath } from './sandbox.ts';
+import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, isPathInside, normalizePath, type WriteResult } from './sandbox.ts';
 import {
   autoBlock,
   coopanionMd,
@@ -52,6 +52,7 @@ import {
 } from './scaffold.ts';
 import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type TrashEntry } from './store.ts';
 import { ExperienceStore, selectCards, type ExperienceCard } from './experience.ts';
+import { PreimageLog, type PreimageRecord } from './preimage.ts';
 
 export interface ServiceLog {
   info(message: string): void;
@@ -79,6 +80,9 @@ export interface DocWriteResult {
   bytes: number;
   sha256: string;
   existed: boolean;
+  /** 覆盖写入时的前像 id;人类可在面板撤销。 */
+  undoId?: string;
+  /** 覆盖写入时的备份 id(面板备份恢复用)。 */
   backupId?: string;
 }
 
@@ -90,6 +94,8 @@ export interface OverviewState {
   pending: HarnessRun[];
   runs: HarnessRun[];
   config: Partial<ProjectHubConfigSection>;
+  /** 聚合遥测:只有计数,没有正文、路径或参数。 */
+  stats: Record<string, number>;
   backups: BackupEntry[];
   trash: TrashEntry[];
 }
@@ -111,6 +117,7 @@ export class ProjectHubService {
   private readonly log: ServiceLog;
   private readonly store: ProjectStore;
   private readonly experience: ExperienceStore;
+  private readonly preimages: PreimageLog;
   private readonly runs: HarnessRunner;
   private readonly docs: DocMonitor;
   private host?: WorldHost;
@@ -123,6 +130,7 @@ export class ProjectHubService {
     this.log = log;
     this.store = new ProjectStore({ dataDir: ctx.dataDir });
     this.experience = new ExperienceStore({ dataDir: ctx.dataDir });
+    this.preimages = new PreimageLog({ dataDir: ctx.dataDir });
     this.runs = new HarnessRunner({
       runsFile: path.join(ctx.dataDir, 'project-hub', 'harness', 'runs.json'),
       logDir: path.join(ctx.dataDir, 'project-hub', 'harness', 'logs'),
@@ -179,6 +187,8 @@ export class ProjectHubService {
     await this.store.ensure();
     await this.store.pruneAudit(this.cfg().auditRetentionDays);
     await this.store.reconcileAudit();
+    await this.preimages.reconcile();
+    await this.preimages.prune(this.cfg().auditRetentionDays);
     await this.runs.load();
     const interrupted = await this.runs.resumeInterrupted();
     this.docs.start();
@@ -974,15 +984,29 @@ export class ProjectHubService {
     if (existing && cfg.allowOverwrite === false) throw new Error('当前配置不允许覆盖已有文档(只能新建或追加)');
     const appended = existing ? (existing.text.endsWith('\n') ? existing.text + content : `${existing.text}\n${content}`) : content;
     const next = opts.mode === 'append' ? appended : content;
+    let undoId: string | undefined;
     let backupId: string | undefined;
+    let preimage: { id: string } | null = null;
     if (existing) {
       const resolved = await sandbox.resolveForRead(project.rootDir, rel);
-      const backup = await this.store.backup(project.id, resolved.absolute);
-      backupId = backup.id;
+      // 前像 WAL:先记原内容,写成功才提交;失败则中止,崩溃时按哈希对账。
+      preimage = await this.preimages.begin(project.id, resolved.absolute, 'doc.write');
+      // 备份清单继续保留,面板的备份恢复流程仍可用。
+      backupId = (await this.store.backup(project.id, resolved.absolute)).id;
     }
-    const result = await sandbox.writeText(project.rootDir, rel, next, { overwrite: !!existing, createParents: true });
+    let result: WriteResult;
+    try {
+      result = await sandbox.writeText(project.rootDir, rel, next, { overwrite: !!existing, createParents: true });
+    } catch (error) {
+      if (preimage) await this.preimages.mark(preimage.id, 'aborted', 'write failed');
+      throw error;
+    }
+    if (preimage) {
+      await this.preimages.mark(preimage.id, 'committed');
+      undoId = preimage.id;
+    }
     await this.trackDoc(project, rel, result.sha256, result.bytes, actor);
-    return { projectId: project.id, path: rel, mode: opts.mode, bytes: result.bytes, sha256: result.sha256, existed: result.existed, backupId };
+    return { projectId: project.id, path: rel, mode: opts.mode, bytes: result.bytes, sha256: result.sha256, existed: result.existed, undoId, backupId };
   }
 
   async deleteDoc(id: string, rel: string, expectedSha256: string | undefined, actor: Actor): Promise<{ trashedPath: string; trashId: string }> {
@@ -1186,6 +1210,36 @@ export class ProjectHubService {
     return selected.text || undefined;
   }
 
+  /** 最近的写入前像,供面板一键撤销。 */
+  async listUndo(): Promise<PreimageRecord[]> {
+    const records = await this.preimages.list();
+    return records.filter((r) => r.status === 'committed' || r.status === 'undone').slice(0, 100);
+  }
+
+  /** 人类专属:撤销一次写入(撤销前会把现场记成新前像,所以可再撤销)。 */
+  async undoWrite(id: string, actor: Actor): Promise<{ restoredTo: string; redoId?: string }> {
+    if (actor !== 'human') throw new Error('撤销写入只能由人类在面板操作');
+    const result = await this.preimages.undo(id);
+    await this.store.appendAudit({ ts: this.now(), actor: 'human', action: 'doc.undo', detail: `${id}:${result.restoredTo}`, result: 'ok' });
+    return result;
+  }
+
+  /** 聚合遥测:只有数字与计数,不含正文、路径或参数。 */
+  async stats(): Promise<Record<string, number>> {
+    const projects = await this.store.list();
+    const cards = await this.experience.list();
+    const undo = await this.preimages.list();
+    return {
+      projects: projects.length,
+      todos: projects.reduce((n, p) => n + p.counts.todos, 0),
+      openTodos: projects.reduce((n, p) => n + p.counts.todosOpen, 0),
+      proposals: projects.reduce((n, p) => n + p.counts.proposals, 0),
+      experienceCards: cards.length,
+      enabledCards: cards.filter((c) => c.enabled).length,
+      undoEntries: undo.filter((r) => r.status === 'committed').length,
+    };
+  }
+
   private async resolveHarnessCwd(projectRoot: string | undefined): Promise<string> {
     const sandbox = this.sandbox();
     if (projectRoot) return sandbox.resolveProjectRoot(projectRoot);
@@ -1264,6 +1318,7 @@ export class ProjectHubService {
         harnessMaxOutputBytes: cfg.harnessMaxOutputBytes,
         auditRetentionDays: cfg.auditRetentionDays,
       },
+      stats: await this.stats(),
       backups: await this.store.listBackups(),
       trash: await this.store.listTrash(),
     };
@@ -1402,6 +1457,10 @@ export class ProjectHubService {
       case 'settings.experienceRemove':
         await this.removeExperience(str(0), 'human');
         return { removed: true };
+      case 'project.listUndo':
+        return this.listUndo();
+      case 'project.undo':
+        return this.undoWrite(str(0), 'human');
       default:
         throw new Error(`未知面板方法:${panel}.${method}`);
     }
