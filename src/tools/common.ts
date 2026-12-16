@@ -1,12 +1,23 @@
 /** 工具层的共用小工具:绑定声明、参数取值、不可信内容围栏。 */
 import type { ToolDef } from 'cortico/core/types.ts';
+import { formatError } from '../core/errors.ts';
 import type { ToolDecl } from './decls.ts';
 
 export function bindTools(decls: readonly ToolDecl[], handlers: Record<string, ToolDef['handler']>): ToolDef[] {
   return decls.map((decl) => {
     const handler = handlers[decl.name];
     if (!handler) throw new Error(`工具 ${decl.name} 没有 handler`);
-    return { ...decl, handler };
+    return {
+      ...decl,
+      // 统一失败形状:带 code 与下一步的失败回执,而不是把原始异常丢给模型。
+      handler: async (args, ctx) => {
+        try {
+          return await handler(args, ctx);
+        } catch (error) {
+          return { text: formatError(error), failed: true };
+        }
+      },
+    };
   });
 }
 

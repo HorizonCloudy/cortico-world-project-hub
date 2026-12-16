@@ -36,7 +36,11 @@ const textOf = (result: string | { text: string }): string => (typeof result ===
 async function call(name: string, args: Record<string, unknown> = {}): Promise<string> {
   const tool = tools.get(name);
   if (!tool) throw new Error(`没有工具 ${name}`);
-  return textOf(await tool.handler(args, {} as ToolCallContext));
+  const result = await tool.handler(args, {} as ToolCallContext);
+  const text = textOf(result);
+  // 失败回执带 code 与下一步;测试里当成异常抛,既有断言照常生效。
+  if (typeof result !== 'string' && result.failed) throw new Error(text);
+  return text;
 }
 
 async function makeProject(name = '演示项目'): Promise<Project> {
@@ -90,7 +94,7 @@ describe('AI 工具面', () => {
   it('路径围栏:越界、拒止、绝对路径都拒绝', async () => {
     const project = await makeProject();
     await expect(call('proj_doc_write', { projectId: project.id, path: '../escape.md', content: 'x' })).rejects.toThrow(/\.\./);
-    await expect(call('proj_doc_write', { projectId: project.id, path: '.env', content: 'x' })).rejects.toThrow(/拒止/);
+    await expect(call('proj_doc_write', { projectId: project.id, path: '.env', content: 'x' })).rejects.toThrow(/\[PROJECT_PATH_DENIED\][\s\S]*拒止/);
     await expect(
       call('proj_doc_write', { projectId: project.id, path: join(managed, 'abs.md'), content: 'x' }),
     ).rejects.toThrow(/绝对路径/);
