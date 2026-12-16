@@ -11,7 +11,6 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { WorldHost } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
-import { nowIso } from 'cortico/core/util.ts';
 import { PROJECT_HUB_DEFAULTS, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
 import { DocMonitor, type DocChange, type TrackedDoc } from './docs.ts';
 import { HarnessRunner, type HarnessEntry, type HarnessRun } from './harness.ts';
@@ -155,7 +154,7 @@ export class ProjectHubService {
   }
 
   private now(): string {
-    return nowIso(this.ctx.timezone);
+    return new Date().toISOString();
   }
 
   sandbox(): Sandbox {
