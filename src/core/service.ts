@@ -50,6 +50,7 @@ import {
   todoBody,
 } from './scaffold.ts';
 import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type TrashEntry } from './store.ts';
+import { ExperienceStore, selectCards, type ExperienceCard } from './experience.ts';
 
 export interface ServiceLog {
   info(message: string): void;
@@ -108,6 +109,7 @@ export class ProjectHubService {
   private readonly ctx: WorldContext<ProjectHubConfigSection>;
   private readonly log: ServiceLog;
   private readonly store: ProjectStore;
+  private readonly experience: ExperienceStore;
   private readonly runs: HarnessRunner;
   private readonly docs: DocMonitor;
   private host?: WorldHost;
@@ -119,6 +121,7 @@ export class ProjectHubService {
     this.ctx = ctx;
     this.log = log;
     this.store = new ProjectStore({ dataDir: ctx.dataDir });
+    this.experience = new ExperienceStore({ dataDir: ctx.dataDir });
     this.runs = new HarnessRunner({
       runsFile: path.join(ctx.dataDir, 'project-hub', 'harness', 'runs.json'),
       logDir: path.join(ctx.dataDir, 'project-hub', 'harness', 'logs'),
@@ -1038,6 +1041,43 @@ export class ProjectHubService {
     return !!this.host?.cognition;
   }
 
+  // -------------------------------------------------------------------------
+  // 经验卡(AI 只能提议;启用/删除是人类专属)
+  // -------------------------------------------------------------------------
+
+  async listExperience(): Promise<ExperienceCard[]> {
+    return this.experience.list();
+  }
+
+  async proposeExperience(input: Record<string, unknown>, actor: Actor): Promise<ExperienceCard> {
+    const card = await this.experience.propose(input, actor === 'human' ? 'human' : 'ai');
+    await this.store.appendAudit({ ts: this.now(), actor, action: 'experience.propose', detail: `${card.id}:${card.title}`, result: 'ok' });
+    return card;
+  }
+
+  async setExperienceEnabled(id: string, enabled: boolean, actor: Actor): Promise<ExperienceCard> {
+    if (actor !== 'human') throw new Error('启用或停用经验卡只能由人类在面板操作');
+    const card = await this.experience.setEnabled(id, enabled);
+    await this.store.appendAudit({ ts: this.now(), actor: 'human', action: enabled ? 'experience.enable' : 'experience.disable', detail: id, result: 'ok' });
+    return card;
+  }
+
+  async removeExperience(id: string, actor: Actor): Promise<void> {
+    if (actor !== 'human') throw new Error('删除经验卡只能由人类在面板操作');
+    await this.experience.remove(id);
+    await this.store.appendAudit({ ts: this.now(), actor: 'human', action: 'experience.remove', detail: id, result: 'ok' });
+  }
+
+  async experienceFeedback(id: string, helpful: boolean): Promise<ExperienceCard> {
+    return this.experience.recordFeedback(id, helpful);
+  }
+
+  /** 供工具回执注入的紧凑提示;没有启用卡时返回 undefined。 */
+  async experienceHint(code?: string): Promise<string | undefined> {
+    const selected = selectCards(await this.experience.list(), { code });
+    return selected.text || undefined;
+  }
+
   private async resolveHarnessCwd(projectRoot: string | undefined): Promise<string> {
     const sandbox = this.sandbox();
     if (projectRoot) return sandbox.resolveProjectRoot(projectRoot);
@@ -1245,6 +1285,13 @@ export class ProjectHubService {
         return { purged: await this.store.purgeTrash() };
       case 'settings.audit':
         return this.activity(undefined, typeof args[0] === 'number' ? args[0] : 100);
+      case 'settings.experienceList':
+        return this.listExperience();
+      case 'settings.experienceEnable':
+        return this.setExperienceEnabled(str(0), args[1] === true, 'human');
+      case 'settings.experienceRemove':
+        await this.removeExperience(str(0), 'human');
+        return { removed: true };
       default:
         throw new Error(`未知面板方法:${panel}.${method}`);
     }

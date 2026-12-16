@@ -14,7 +14,16 @@ export function readTools(svc: ProjectHubService): ToolDef[] {
       return json({ total: projects.length, projects: projects.slice(0, limit) });
     },
 
-    proj_show: async (args) => json(await svc.getProject(reqStr(args, 'projectId'))),
+    proj_show: async (args) => {
+      const project = await svc.getProject(reqStr(args, 'projectId'));
+      const hint = await svc.experienceHint();
+      return json(project) + (hint ? `\n\n[经验卡提示 · 人类审核过的]\n${hint}` : '');
+    },
+
+    proj_experience_list: async (args) => {
+      const cards = await svc.listExperience();
+      return json({ cards: args.enabledOnly === true ? cards.filter((c) => c.enabled) : cards });
+    },
 
     proj_todo_list: async (args) => {
       const project = await svc.getProject(reqStr(args, 'projectId'));

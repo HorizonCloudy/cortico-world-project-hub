@@ -124,5 +124,10 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
           'ai',
         ),
       ),
+
+    proj_experience_propose: async (args) => json(await svc.proposeExperience(args, 'ai')),
+
+    proj_experience_feedback: async (args) =>
+      json(await svc.experienceFeedback(reqStr(args, 'id'), args.helpful === true)),
   });
 }

@@ -279,6 +279,40 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     }, ['projectId', 'kind', 'text']),
   },
   {
+    name: 'proj_experience_list',
+    description: 'List experience cards (a human-reviewed hint pool) with enabled state and helpful/harmful counters.',
+    tags: ['read'],
+    parameters: schema({ enabledOnly: { type: 'boolean' } }),
+  },
+  {
+    name: 'proj_experience_propose',
+    description: 'Propose an experience card from a real failure or audit finding. It stays disabled until a human enables it in the panel.',
+    tags: ['write'],
+    parameters: schema({
+      title: { type: 'string' },
+      whenToUse: { type: 'string' },
+      exitRule: { type: 'string' },
+      antiPatterns: { type: 'array', items: { type: 'string' } },
+      preFlight: { type: 'array', items: { type: 'string' } },
+      goldenRecipe: { type: 'string' },
+      errorHints: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { code: { type: 'string' }, nextAction: { type: 'string' } },
+          required: ['code', 'nextAction'],
+        },
+      },
+      evidence: { type: 'array', items: { type: 'string' } },
+    }, ['title', 'whenToUse', 'exitRule']),
+  },
+  {
+    name: 'proj_experience_feedback',
+    description: 'Record whether an experience card helped or misled you. Counters only; it cannot enable or delete a card.',
+    tags: ['write'],
+    parameters: schema({ id: { type: 'string' }, helpful: { type: 'boolean' } }, ['id', 'helpful']),
+  },
+  {
     name: 'proj_harness_run',
     description: 'Delegate a task to an allowlisted harness (external CLI) or to the host cognition channel. External runs may need human approval first.',
     tags: ['act'],
@@ -324,6 +358,9 @@ export const PROJ_TOOL_SUMMARIES: Readonly<Record<string, { zh: string; en: stri
   proj_think: { zh: '往 THINKING.md 追加一条思考日记。', en: 'Appends a thought-journal entry.' },
   proj_note: { zh: '往 COOPANION.md 追加用户记录或联想。', en: 'Appends a user note or association.' },
   proj_evolve: { zh: '往 EVOLUTION.md 追加经验、进化属性或 skill 编写记录。', en: 'Appends a lesson, trait or skill note to EVOLUTION.md.' },
+  proj_experience_list: { zh: '列出经验卡与启停状态、反馈计数。', en: 'Lists experience cards with state and counters.' },
+  proj_experience_propose: { zh: '提议一张经验卡(需人类启用)。', en: 'Proposes an experience card (human enables it).' },
+  proj_experience_feedback: { zh: '给经验卡记一次有用/误导反馈。', en: 'Records helpful/harmful feedback for a card.' },
   proj_harness_run: { zh: '把任务委派给 Harness 或认知通道。', en: 'Delegates a task to a harness or cognition channel.' },
   proj_harness_cancel: { zh: '取消待审批或运行中的委派。', en: 'Cancels a pending or running delegation.' },
 };

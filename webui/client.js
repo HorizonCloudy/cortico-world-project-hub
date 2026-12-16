@@ -2825,6 +2825,42 @@ function mountSettings(ctx) {
     return sec;
   }
 
+  function experienceSection() {
+    const sec = h(ui, 'section', 'ph-safety');
+    sec.append(h(ui, 'h3', null, L('经验卡', 'Experience cards')));
+    sec.append(h(ui, 'p', 'ph-note', L('AI 只能提议;启用与删除由你决定。启用的卡会按需注入工具回执,不常驻提示词。', 'The AI can only propose; enabling and deleting are yours. Enabled cards are injected into tool receipts on demand, never into the prompt.')));
+    const list = h(ui, 'div', 'ph-list');
+    sec.append(list);
+    void quiet(ctx, 'experienceList', [], []).then((cards) => {
+      list.replaceChildren();
+      if (!Array.isArray(cards) || !cards.length) {
+        list.append(h(ui, 'div', 'ph-placeholder', L('还没有经验卡。', 'No experience cards yet.')));
+        return;
+      }
+      for (const card of cards) {
+        const row = h(ui, 'div', 'ph-listrow');
+        const txt = h(ui, 'div', 'ph-listrow__text');
+        txt.append(
+          h(ui, 'div', 'ph-listrow__title', card.title),
+          h(ui, 'div', 'ph-listrow__meta', `${L('有用', 'helpful')} ${card.helpful} / ${L('误导', 'harmful')} ${card.harmful} · ${card.whenToUse}`),
+        );
+        const toggle = button(ctx, card.enabled ? L('停用', 'Disable') : L('启用', 'Enable'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
+          await call(ctx, t, 'experienceEnable', [card.id, !card.enabled]);
+          render();
+        });
+        const del = button(ctx, L('删除', 'Delete'), 'ph-btn ph-btn--danger ph-btn--sm', async () => {
+          const ok = await confirmAction(ctx, { title: L('删除经验卡', 'Delete card'), body: card.title, danger: true });
+          if (!ok) return;
+          await call(ctx, t, 'experienceRemove', [card.id]);
+          render();
+        });
+        row.append(txt, badge(ui, card.enabled ? L('已启用', 'Enabled') : L('待审', 'Proposed'), card.enabled ? 'on' : 'plain'), toggle, del);
+        list.append(row);
+      }
+    });
+    return sec;
+  }
+
   function render() {
     panel.replaceChildren();
     const banner = h(ui, 'div', 'ph-banner');
@@ -2842,6 +2878,7 @@ function mountSettings(ctx) {
     append(cols, dirCard(), harnessCard());
     panel.append(cols);
     panel.append(safetySection());
+    panel.append(experienceSection());
     panel.append(dataSection());
 
     const foot = h(ui, 'div', 'ph-panelfoot');

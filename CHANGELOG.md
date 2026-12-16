@@ -1,3 +1,10 @@
+## 0.0.1-Alpha4
+
+- 经验卡(议案阶段 1):新增 `proj_experience_list`、`proj_experience_propose`、`proj_experience_feedback` 三个工具。
+- AI 只能提议与反馈;启用、停用、删除由人类在「设置与安全」面板操作。
+- 启用的经验卡按需注入 `proj_show` 回执(带 token 预算),不常驻提示词;卡片总数、启用数都有上限。
+- 有用 / 有害计数原位累加,不改写卡片正文。
+
 ## 0.0.1-Alpha3
 
 - 主文件夹文档新增 `EVOLUTION.md`(经验总结 / 进化属性 / skill 编写)。

@@ -186,4 +186,19 @@ describe('AI 工具面', () => {
     await call('proj_todo_add', { projectId: project.id, title: '不同步任务' });
     expect(await readFile(join(managed, 'autosync', 'TODO.md'), 'utf8')).not.toContain('不同步任务');
   });
+
+  it('经验卡:AI 只能提议与反馈,启用/删除必须人类', async () => {
+    const card = JSON.parse(
+      await call('proj_experience_propose', { title: '先备份再覆盖', whenToUse: '覆盖文档前', exitRule: '回执含 backupId' }),
+    ) as { id: string; enabled: boolean };
+    expect(card.enabled).toBe(false);
+    await expect(svc.setExperienceEnabled(card.id, true, 'ai')).rejects.toThrow(/人类/);
+    await expect(svc.removeExperience(card.id, 'ai')).rejects.toThrow(/人类/);
+    await svc.panelInvoke('settings', 'experienceEnable', [card.id, true]);
+    expect((await svc.listExperience()).find((c) => c.id === card.id)?.enabled).toBe(true);
+    const project = await makeProject();
+    expect(await call('proj_show', { projectId: project.id })).toContain('经验卡提示');
+    await svc.panelInvoke('settings', 'experienceRemove', [card.id]);
+    expect((await svc.listExperience()).some((c) => c.id === card.id)).toBe(false);
+  });
 });
