@@ -36,7 +36,7 @@ import {
   type StepStatus,
   type TodoStatus,
 } from './model.ts';
-import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, isPathInside, normalizePath, type WriteResult } from './sandbox.ts';
+import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, isPathInside, normalizePath } from './sandbox.ts';
 import {
   autoBlock,
   coopanionMd,
@@ -51,6 +51,7 @@ import {
 import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type TrashEntry } from './store.ts';
 import { ExperienceStore, selectCards, type ExperienceCard } from './experience.ts';
 import { PreimageLog, type PreimageRecord } from './preimage.ts';
+import { ProjectSpace } from './project-space.ts';
 import { EvalStore, runEvaluation, type EvalCase, type EvalReport } from './evaluator.ts';
 
 export interface ServiceLog {
@@ -117,6 +118,7 @@ export class ProjectHubService {
   private readonly store: ProjectStore;
   private readonly experience: ExperienceStore;
   private readonly preimages: PreimageLog;
+  private readonly space: ProjectSpace;
   private readonly evaluator: EvalStore;
   private readonly runs: HarnessRunner;
   private readonly docs: DocMonitor;
@@ -131,6 +133,13 @@ export class ProjectHubService {
     this.store = new ProjectStore({ dataDir: ctx.dataDir });
     this.experience = new ExperienceStore({ dataDir: ctx.dataDir });
     this.preimages = new PreimageLog({ dataDir: ctx.dataDir });
+    this.space = new ProjectSpace({
+      sandbox: () => this.sandbox(),
+      store: this.store,
+      preimages: this.preimages,
+      configFile: () => path.join(this.ctx.botDir, 'config.json'),
+      rateLimit: () => this.rateLimit(),
+    });
     this.evaluator = new EvalStore({ dataDir: ctx.dataDir });
     this.runs = new HarnessRunner({
       runsFile: path.join(ctx.dataDir, 'project-hub', 'harness', 'runs.json'),
@@ -163,20 +172,6 @@ export class ProjectHubService {
       maxFileBytes: cfg.maxFileBytes,
       denyPatterns: [...DEFAULT_DENY_PATTERNS, ...(cfg.extraDenyPatterns ?? [])],
     });
-  }
-
-  /**
-   * 受保护资源:项目中枢自己的数据目录与部署配置不能经「项目空间」被读写。
-   * 否则一个把部署目录也纳管的项目就能删掉自己的审计、备份或配置(自锁死)。
-   */
-  private assertNotInternal(absPath: string): void {
-    const normalized = normalizePath(absPath);
-    if (isPathInside(this.store.root, normalized)) {
-      throw new Error('该路径属于项目中枢自身的数据(项目文件 / 审计 / 备份 / 回收站 / 经验卡),不能通过项目空间读写');
-    }
-    if (normalized === normalizePath(path.join(this.ctx.botDir, 'config.json'))) {
-      throw new Error('部署配置 config.json 不能通过项目空间修改;请在设置面板里改');
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -428,15 +423,14 @@ export class ProjectHubService {
   async scaffoldProject(id: string, actor: Actor): Promise<{ created: string[]; skipped: string[] }> {
     this.rateLimit();
     const project = await this.store.get(id);
-    const sandbox = this.sandbox();
     const created: string[] = [];
     const skipped: string[] = [];
     for (const file of scaffoldFiles(project, this.now())) {
       try {
-        await sandbox.writeText(project.rootDir, file.path, file.content, { overwrite: false, createParents: true });
+        await this.space.write(project, file.path, file.content, { mode: 'create', overwriteOk: false });
         created.push(file.path);
       } catch (error) {
-        if (error instanceof SandboxError && /不允许覆盖/.test(error.message)) {
+        if (error instanceof Error && /已存在/.test(error.message)) {
           skipped.push(file.path);
           continue;
         }
@@ -451,7 +445,7 @@ export class ProjectHubService {
   async syncProjectDocs(id: string, actor: Actor): Promise<{ updated: string[] }> {
     this.rateLimit();
     const project = await this.store.get(id);
-    const updated = await this.syncDocs(project, { create: true, backup: true });
+    const updated = await this.syncDocs(project, { create: true });
     await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: updated.join(','), result: 'ok' });
     return { updated };
   }
@@ -460,14 +454,13 @@ export class ProjectHubService {
   private async autoSync(project: Project): Promise<void> {
     if (!this.cfg().autoSyncDocs) return;
     try {
-      await this.syncDocs(project, { create: false, backup: false });
+      await this.syncDocs(project, { create: false });
     } catch (error) {
       this.log.warn(`自动同步项目文档失败:${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  private async syncDocs(project: Project, opts: { create: boolean; backup: boolean }): Promise<string[]> {
-    const sandbox = this.sandbox();
+  private async syncDocs(project: Project, opts: { create: boolean }): Promise<string[]> {
     const now = this.now();
     const targets: Array<[string, string, string]> = [
       ['TODO.md', `# TODO.md · ${project.name}\n\n${autoBlock(todoBody(project))}\n\n## 手写区\n\n`, todoBody(project)],
@@ -477,17 +470,14 @@ export class ProjectHubService {
     for (const [file, initial, body] of targets) {
       let text: string;
       try {
-        text = (await sandbox.readText(project.rootDir, file, { maxChars: 10_000_000 })).text;
-        if (opts.backup) {
-          const abs = (await sandbox.resolveForRead(project.rootDir, file)).absolute;
-          await this.store.backup(project.id, abs);
-        }
+        text = (await this.space.read(project, file, { maxChars: 10_000_000 })).text;
       } catch (error) {
         if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
         if (!opts.create) continue;
         text = initial;
       }
-      await sandbox.writeText(project.rootDir, file, replaceAutoBlock(text, body), { overwrite: true, createParents: true });
+      // 覆盖前的前像与备份由 ProjectSpace 统一处理。
+      await this.space.write(project, file, replaceAutoBlock(text, body), { mode: 'replace', overwriteOk: true });
       updated.push(file);
     }
     return updated;
@@ -596,15 +586,7 @@ export class ProjectHubService {
     initial: string,
     next: (current: string) => string,
   ): Promise<{ path: string; bytes: number }> {
-    const sandbox = this.sandbox();
-    let current = initial;
-    try {
-      current = (await sandbox.readText(project.rootDir, file, { maxChars: 10_000_000 })).text;
-    } catch (error) {
-      if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
-    }
-    const result = await sandbox.writeText(project.rootDir, file, next(current), { overwrite: true, createParents: true });
-    return { path: file, bytes: result.bytes };
+    return this.space.append(project, file, initial, next);
   }
 
   // -------------------------------------------------------------------------
@@ -943,9 +925,8 @@ export class ProjectHubService {
   }
 
   async readDoc(id: string, rel: string, opts?: { maxChars?: number; signal?: AbortSignal }): Promise<DocReadResult> {
-    if (opts?.signal?.aborted) throw new Error('操作已取消');
     const project = await this.store.get(id);
-    const file = await this.sandbox().readText(project.rootDir, rel, { maxChars: opts?.maxChars });
+    const file = await this.space.read(project, rel, opts);
     const tracked = await this.trackDoc(project, rel, file.sha256, file.bytes, 'ai');
     return { projectId: project.id, projectName: project.name, path: rel, text: file.text, bytes: file.bytes, sha256: file.sha256, truncated: file.truncated, tracked };
   }
@@ -962,66 +943,20 @@ export class ProjectHubService {
     opts: { mode: 'create' | 'replace' | 'append'; expectedSha256?: string; signal?: AbortSignal },
     actor: Actor,
   ): Promise<DocWriteResult> {
-    if (opts.signal?.aborted) throw new Error('操作已取消');
-    if (typeof content !== 'string') throw new Error('content 必须是字符串');
-    if (content.includes('\u0000')) throw new Error('content 含 NUL 字符');
-    this.rateLimit();
-    const cfg = this.cfg();
     const project = await this.store.get(id);
-    const sandbox = this.sandbox();
-    const target = await sandbox.resolveForWrite(project.rootDir, rel, { createParents: true });
-    this.assertNotInternal(target.absolute);
-    let existing: { sha256: string; text: string } | undefined;
-    try {
-      const file = await sandbox.readText(project.rootDir, rel, { maxChars: 10_000_000 });
-      existing = { sha256: file.sha256, text: file.text };
-    } catch (error) {
-      if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
-    }
-    if (existing && opts.expectedSha256 && existing.sha256 !== opts.expectedSha256) {
-      throw new Error(`文档已被外部修改(当前 ${existing.sha256.slice(0, 12)}…,期望 ${opts.expectedSha256.slice(0, 12)}…)。请重新读取后再写。`);
-    }
-    if (opts.mode === 'create' && existing) throw new Error('文档已存在;要覆盖请用 replace,要追加请用 append');
-    if (existing && cfg.allowOverwrite === false) throw new Error('当前配置不允许覆盖已有文档(只能新建或追加)');
-    const appended = existing ? (existing.text.endsWith('\n') ? existing.text + content : `${existing.text}\n${content}`) : content;
-    const next = opts.mode === 'append' ? appended : content;
-    let undoId: string | undefined;
-    let backupId: string | undefined;
-    let preimage: { id: string } | null = null;
-    if (existing) {
-      const resolved = await sandbox.resolveForRead(project.rootDir, rel);
-      // 前像 WAL:先记原内容,写成功才提交;失败则中止,崩溃时按哈希对账。
-      preimage = await this.preimages.begin(project.id, resolved.absolute, 'doc.write');
-      // 备份清单继续保留,面板的备份恢复流程仍可用。
-      backupId = (await this.store.backup(project.id, resolved.absolute)).id;
-    }
-    let result: WriteResult;
-    try {
-      result = await sandbox.writeText(project.rootDir, rel, next, { overwrite: !!existing, createParents: true });
-    } catch (error) {
-      if (preimage) await this.preimages.mark(preimage.id, 'aborted', 'write failed');
-      throw error;
-    }
-    if (preimage) {
-      await this.preimages.mark(preimage.id, 'committed');
-      undoId = preimage.id;
-    }
+    const result = await this.space.write(project, rel, content, {
+      mode: opts.mode,
+      expectedSha256: opts.expectedSha256,
+      overwriteOk: this.cfg().allowOverwrite !== false,
+      signal: opts.signal,
+    });
     await this.trackDoc(project, rel, result.sha256, result.bytes, actor);
-    return { projectId: project.id, path: rel, mode: opts.mode, bytes: result.bytes, sha256: result.sha256, existed: result.existed, undoId, backupId };
+    return { projectId: project.id, ...result };
   }
 
   async deleteDoc(id: string, rel: string, expectedSha256: string | undefined, actor: Actor): Promise<{ trashedPath: string; trashId: string }> {
-    if (this.cfg().allowSoftDelete === false) throw new Error('当前配置不允许删除文档');
-    this.rateLimit();
     const project = await this.store.get(id);
-    const sandbox = this.sandbox();
-    const file = await sandbox.readText(project.rootDir, rel, { maxChars: 1 });
-    if (expectedSha256 && file.sha256 !== expectedSha256) {
-      throw new Error(`文档已被外部修改(当前 ${file.sha256.slice(0, 12)}…,期望 ${expectedSha256.slice(0, 12)}…)。请重新读取。`);
-    }
-    const resolved = await sandbox.resolveForRead(project.rootDir, rel);
-    this.assertNotInternal(resolved.absolute);
-    const entry = await this.store.trash(project.id, resolved.absolute, `doc-delete:${rel}`);
+    const result = await this.space.delete(project, rel, expectedSha256, { softDeleteOk: this.cfg().allowSoftDelete !== false });
     await this.store.update(
       project.id,
       undefined,
@@ -1030,7 +965,7 @@ export class ProjectHubService {
       },
       { actor, action: 'doc.delete', detail: rel },
     );
-    return { trashedPath: entry.trashedPath, trashId: entry.id };
+    return result;
   }
 
   async untrackDoc(id: string, rel: string, actor: Actor): Promise<Project> {
@@ -1056,7 +991,7 @@ export class ProjectHubService {
   async importProject(id: string, rel: string, actor: Actor): Promise<Project> {
     if (actor !== 'human') throw new Error('导入会替换项目内容,只能由人类在面板操作');
     const project = await this.store.get(id);
-    const file = await this.sandbox().readText(project.rootDir, rel, { maxChars: this.cfg().maxFileBytes });
+    const file = await this.space.read(project, rel, { maxChars: this.cfg().maxFileBytes });
     let data: unknown;
     try {
       data = JSON.parse(file.text);
