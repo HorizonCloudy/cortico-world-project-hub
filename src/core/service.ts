@@ -26,6 +26,7 @@ import {
   isProposalStatus,
   isStepStatus,
   isTodoStatus,
+  isVerdict,
   newId,
   parseProject,
   type Actor,
@@ -744,7 +745,7 @@ export class ProjectHubService {
   async updateProposal(
     id: string,
     proposalId: string,
-    patch: { title?: unknown; body?: unknown; status?: unknown },
+    patch: { title?: unknown; body?: unknown; status?: unknown; prediction?: unknown; windowHours?: unknown; minEvidence?: unknown; metrics?: unknown },
     actor: Actor,
   ): Promise<Project> {
     if (patch.status !== undefined && !['draft', 'review'].includes(String(patch.status))) {
@@ -758,6 +759,14 @@ export class ProjectHubService {
         if (!proposal) throw new ModelError(`提案不存在:${proposalId}`);
         if (patch.title !== undefined) proposal.title = cleanText(patch.title, LIMITS.title, '提案标题');
         if (patch.body !== undefined) proposal.body = cleanText(patch.body, LIMITS.body, '提案正文', { allowEmpty: true });
+        if (patch.prediction !== undefined) proposal.prediction = cleanText(patch.prediction, LIMITS.body, '预测', { allowEmpty: true });
+        if (patch.minEvidence !== undefined) proposal.minEvidence = cleanText(patch.minEvidence, LIMITS.detail, '最小证据', { allowEmpty: true });
+        if (patch.metrics !== undefined) proposal.metrics = cleanText(patch.metrics, LIMITS.body, '指标', { allowEmpty: true });
+        if (patch.windowHours !== undefined) {
+          const hours = Number(patch.windowHours);
+          if (!Number.isFinite(hours) || hours <= 0) throw new ModelError('windowHours 必须是正数');
+          proposal.windowHours = hours;
+        }
         if (patch.status !== undefined) {
           if (!isProposalStatus(patch.status)) throw new ModelError('提案状态非法');
           proposal.status = patch.status as ProposalStatus;
@@ -777,6 +786,13 @@ export class ProjectHubService {
         const proposal = project.proposals.find((p) => p.id === proposalId);
         if (!proposal) throw new ModelError(`提案不存在:${proposalId}`);
         const now = this.now();
+        if (outcome === 'approved') {
+          if (!proposal.prediction || !proposal.prediction.trim()) {
+            throw new Error('通过提案前必须先写预测(prediction):预期会发生什么、用什么指标判断');
+          }
+          proposal.approvedAt = now;
+          proposal.reminderAt = undefined;
+        }
         proposal.status = outcome;
         proposal.decisions.push({
           id: newId('d'),
@@ -789,6 +805,81 @@ export class ProjectHubService {
       },
       { actor, action: `proposal.${outcome}` },
     );
+  }
+
+  /** 人类专属:对已通过、未裁决的提案做裁决。 */
+  async decideProposalVerdict(
+    id: string,
+    proposalId: string,
+    verdict: unknown,
+    note: string,
+    metrics: string | undefined,
+    actor: Actor,
+  ): Promise<Project> {
+    if (actor !== 'human') throw new Error('提案裁决只能由人类操作');
+    if (!isVerdict(verdict)) throw new Error('verdict 只能是 pass、partial、fail 或 rolled_back');
+    return this.store.update(
+      id,
+      undefined,
+      (project) => {
+        const proposal = project.proposals.find((p) => p.id === proposalId);
+        if (!proposal) throw new ModelError(`提案不存在:${proposalId}`);
+        if (proposal.status !== 'approved') throw new Error('只有已通过的提案才需要裁决');
+        const now = this.now();
+        proposal.verdict = verdict;
+        proposal.verdictNote = cleanText(note, LIMITS.detail, '裁决说明', { allowEmpty: true });
+        if (metrics !== undefined) proposal.metrics = cleanText(metrics, LIMITS.body, '指标', { allowEmpty: true });
+        proposal.verdictAt = now;
+        proposal.updatedAt = now;
+      },
+      { actor: 'human', action: `proposal.verdict.${verdict}` },
+    );
+  }
+
+  /**
+   * 每轮结束调用:已通过、未裁决、设了观察窗的提案到期提醒一次(80% 与 100% 两档)。
+   * 只提醒,不自动裁决:裁决永远是人类的事。
+   */
+  async checkProposalDue(): Promise<void> {
+    const now = Date.now();
+    for (const summary of (await this.store.list()).slice(0, 20)) {
+      let project: Project;
+      try {
+        project = await this.store.get(summary.id);
+      } catch {
+        continue;
+      }
+      for (const proposal of project.proposals) {
+        if (proposal.status !== 'approved' || proposal.verdict || !proposal.approvedAt || !proposal.windowHours) continue;
+        const start = Date.parse(proposal.approvedAt);
+        if (Number.isNaN(start)) continue;
+        const elapsed = now - start;
+        const total = proposal.windowHours * 3600000;
+        const stage = elapsed >= total ? 'full' : elapsed >= total * 0.8 ? 'eighty' : null;
+        if (!stage || proposal.reminderAt === stage) continue;
+        await this.store.update(
+          project.id,
+          undefined,
+          (p) => {
+            const pr = p.proposals.find((x) => x.id === proposal.id);
+            if (pr) pr.reminderAt = stage;
+          },
+          { actor: 'harness', action: 'proposal.verdictReminder', audit: false },
+        );
+        await this.push(
+          'project-hub.proposal-due',
+          stage === 'full'
+            ? `提案「${proposal.title}」观察窗已满:请人类用面板裁决(pass / partial / fail / rolled_back)。`
+            : `提案「${proposal.title}」观察窗已过 80%:可以开始整理指标证据,准备裁决。`,
+          {
+            trigger: 'debounce',
+            origin: 'internal',
+            senderKey: 'project-hub-proposals',
+            meta: { projectId: project.id, proposalId: proposal.id, stage },
+          },
+        );
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1229,6 +1320,8 @@ export class ProjectHubService {
         return this.updateProposal(str(0), str(1), obj(2) as { title?: unknown; body?: unknown; status?: unknown }, 'human');
       case 'project.decideProposal':
         return this.decideProposal(str(0), str(1), args[2] === 'rejected' ? 'rejected' : 'approved', str(3), 'human');
+      case 'project.decideVerdict':
+        return this.decideProposalVerdict(str(0), str(1), args[2], str(3), typeof args[4] === 'string' ? args[4] : undefined, 'human');
       case 'project.readDoc':
         return this.readDoc(str(0), str(1));
       case 'project.untrackDoc':

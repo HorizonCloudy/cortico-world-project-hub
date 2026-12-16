@@ -1758,6 +1758,10 @@ function mountProject(ctx) {
     const body = textArea(ui, proposal ? proposal.body || '' : '', t.proposalBodyLabel, '', 8);
     const reason = textInput(ui, '', t.decisionReason);
     m.body.append(field(ui, t.proposalTitleLabel, title), field(ui, t.proposalBodyLabel, body));
+    const prediction = !isNew
+      ? textArea(ui, proposal.prediction || '', L('预测(通过前必填):会发生什么、用什么指标判断', 'Prediction (required before approval): what happens, which metric'), '', 3)
+      : null;
+    if (prediction) m.body.append(field(ui, L('预测', 'Prediction'), prediction));
     if (proposal && proposal.decisions && proposal.decisions.length) {
       const decisions = h(ui, 'div', 'ph-decisions');
       for (const d of proposal.decisions) decisions.append(h(ui, 'div', 'ph-decisionrow', `${fmtClock(ctx, d.at)} · ${actorLabel(t, d.actor)} · ${d.outcome} · ${d.summary || ''}`));
@@ -1780,8 +1784,8 @@ function mountProject(ctx) {
       m.foot.append(modalActions(ui, button(ctx, t.saveDraft, 'ph-btn ph-btn--primary', create), cancelButton(ctx, m, t)));
       return;
     }
-    const save = () => busy(() => call(ctx, t, 'updateProposal', [project.id, proposal.id, { title: title.value.trim() || proposal.title, body: body.value }]), t.saved);
-    const submit = () => busy(() => call(ctx, t, 'updateProposal', [project.id, proposal.id, { title: title.value.trim() || proposal.title, body: body.value, status: 'review' }]), t.submitReview);
+    const save = () => busy(() => call(ctx, t, 'updateProposal', [project.id, proposal.id, { title: title.value.trim() || proposal.title, body: body.value, prediction: prediction ? prediction.value : undefined }]), t.saved);
+    const submit = () => busy(() => call(ctx, t, 'updateProposal', [project.id, proposal.id, { title: title.value.trim() || proposal.title, body: body.value, status: 'review', prediction: prediction ? prediction.value : undefined }]), t.submitReview);
     const decide = async (outcome) => {
       const ok = await confirmAction(ctx, {
         title: outcome === 'approved' ? t.approve : t.reject,
@@ -1792,6 +1796,30 @@ function mountProject(ctx) {
       const why = reason.value.trim() || (outcome === 'approved' ? t.approveDefault : t.rejectDefault);
       await busy(() => call(ctx, t, 'decideProposal', [project.id, proposal.id, outcome, why]), outcome === 'approved' ? t.approve : t.reject);
     };
+
+    if (proposal.status === 'approved' && !proposal.verdict) {
+      const metrics = textArea(ui, proposal.metrics || '', L('指标快照', 'Metric snapshot'), '', 2);
+      const verdictNote = textInput(ui, '', L('裁决说明', 'Verdict note'));
+      m.body.append(field(ui, L('指标快照', 'Metrics'), metrics), field(ui, L('裁决说明', 'Verdict note'), verdictNote));
+      const decideVerdict = async (verdict) => {
+        const ok = await confirmAction(ctx, {
+          title: L('裁决', 'Verdict'),
+          body: `${verdict} · ${proposal.title}`,
+          danger: verdict === 'fail' || verdict === 'rolled_back',
+        });
+        if (!ok) return;
+        const res = await call(ctx, t, 'decideVerdict', [project.id, proposal.id, verdict, verdictNote.value, metrics.value]);
+        if (res === undefined) return;
+        toast(ctx, L('已裁决', 'Verdict recorded'), 'plain');
+        closeModal();
+        await loadProject();
+      };
+      const verdictRow = h(ui, 'div', 'ph-row');
+      for (const verdict of ['pass', 'partial', 'fail', 'rolled_back']) {
+        verdictRow.append(button(ctx, verdict, verdict === 'pass' ? 'ph-btn ph-btn--primary' : 'ph-btn ph-btn--outline', () => decideVerdict(verdict)));
+      }
+      m.body.append(verdictRow);
+    }
     m.foot.append(modalActions(ui,
       button(ctx, t.reject, 'ph-btn ph-btn--outline', () => decide('rejected')),
       button(ctx, t.approve, 'ph-btn ph-btn--primary', () => decide('approved')),

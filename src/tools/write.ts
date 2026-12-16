@@ -80,7 +80,15 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
         await svc.updateProposal(
           reqStr(args, 'projectId'),
           reqStr(args, 'proposalId'),
-          { title: args.title, body: args.body, status: args.status },
+          {
+            title: args.title,
+            body: args.body,
+            status: args.status,
+            prediction: args.prediction,
+            windowHours: args.windowHours,
+            minEvidence: args.minEvidence,
+            metrics: args.metrics,
+          },
           'ai',
         ),
       ),

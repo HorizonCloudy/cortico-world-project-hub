@@ -194,7 +194,7 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
   },
   {
     name: 'proj_proposal_update',
-    description: 'Update a proposal title/body or move it between draft and review. Approving or rejecting is human-only.',
+    description: 'Update a proposal: title/body, draft/review status, prediction, observation window, minimum evidence or metrics draft. Approving, rejecting and the final verdict are human-only.',
     tags: ['write'],
     parameters: schema({
       projectId,
@@ -202,6 +202,10 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
       title: { type: 'string' },
       body: { type: 'string' },
       status: { type: 'string', enum: ['draft', 'review'] },
+      prediction: { type: 'string', description: 'What you expect to happen and which metric will show it. Required before a human can approve.' },
+      windowHours: { type: 'number', description: 'Observation window in hours after approval.' },
+      minEvidence: { type: 'string', description: 'What evidence is enough for a verdict.' },
+      metrics: { type: 'string', description: 'Metric snapshot or draft, with sources.' },
     }, ['projectId', 'proposalId']),
   },
   {
@@ -371,4 +375,5 @@ export const PROJ_EVENT_DECLS = [
   { type: 'project-hub.doc-changed', description: { zh: '已登记文档被外部改动。', en: 'A tracked document changed outside the plugin.' } },
   { type: 'project-hub.harness-finished', description: { zh: '一次 Harness 委派结束。', en: 'A harness delegation finished.' } },
   { type: 'project-hub.approval-needed', description: { zh: '有 Harness 委派等待人类批准。', en: 'A harness delegation is waiting for human approval.' } },
+  { type: 'project-hub.proposal-due', description: { zh: '已通过提案的观察窗到期,等待人类裁决。', en: 'A proposal observation window is due for a human verdict.' } },
 ] as const;

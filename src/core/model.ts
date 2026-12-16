@@ -18,6 +18,14 @@ export type TodoStatus = (typeof TODO_STATUSES)[number];
 export const PROPOSAL_STATUSES = ['draft', 'review', 'approved', 'rejected'] as const;
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
 
+/** 提案通过后的裁决结果;只有人类能写。 */
+export const VERDICTS = ['pass', 'partial', 'fail', 'rolled_back'] as const;
+export type Verdict = (typeof VERDICTS)[number];
+
+export function isVerdict(value: unknown): value is Verdict {
+  return typeof value === 'string' && (VERDICTS as readonly string[]).includes(value);
+}
+
 export const PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const;
 export type Priority = (typeof PRIORITIES)[number];
 
@@ -78,6 +86,21 @@ export interface Proposal {
   body: string;
   status: ProposalStatus;
   decisions: Decision[];
+  /** 通过前必须写的预测:预期发生什么、用什么指标判断。 */
+  prediction?: string;
+  /** 观察窗(小时),从通过时起算。 */
+  windowHours?: number;
+  /** 裁决所需的最小证据说明。 */
+  minEvidence?: string;
+  /** 指标快照,可由 AI 起草。 */
+  metrics?: string;
+  /** 人类裁决结果(pass / partial / fail / rolled_back)。 */
+  verdict?: Verdict;
+  verdictNote?: string;
+  approvedAt?: string;
+  verdictAt?: string;
+  /** 到期提醒去重(80% / 100% 两档)。 */
+  reminderAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -258,7 +281,7 @@ function parseDecision(raw: unknown): Decision {
 
 function parseProposal(raw: unknown): Proposal {
   const o = obj(raw, 'proposal');
-  return {
+  const proposal: Proposal = {
     id: text(o.id, 'proposal.id', 64),
     title: text(o.title, 'proposal.title', LIMITS.title),
     body: text(o.body, 'proposal.body', LIMITS.body, { allowEmpty: true }),
@@ -267,6 +290,28 @@ function parseProposal(raw: unknown): Proposal {
     createdAt: stamp(o.createdAt, 'proposal.createdAt'),
     updatedAt: stamp(o.updatedAt, 'proposal.updatedAt'),
   };
+  const prediction = optionalText(o.prediction, 'proposal.prediction', LIMITS.body);
+  if (prediction) proposal.prediction = prediction;
+  const minEvidence = optionalText(o.minEvidence, 'proposal.minEvidence', LIMITS.detail);
+  if (minEvidence) proposal.minEvidence = minEvidence;
+  const metrics = optionalText(o.metrics, 'proposal.metrics', LIMITS.body);
+  if (metrics) proposal.metrics = metrics;
+  const verdictNote = optionalText(o.verdictNote, 'proposal.verdictNote', LIMITS.detail);
+  if (verdictNote) proposal.verdictNote = verdictNote;
+  if (o.windowHours !== undefined && o.windowHours !== null && o.windowHours !== '') {
+    if (!Number.isFinite(Number(o.windowHours)) || Number(o.windowHours) <= 0) {
+      throw new ModelError('项目文件损坏:proposal.windowHours 必须是正数');
+    }
+    proposal.windowHours = Number(o.windowHours);
+  }
+  if (o.verdict !== undefined && o.verdict !== null && o.verdict !== '') {
+    proposal.verdict = oneOf(o.verdict, VERDICTS, 'proposal.verdict');
+  }
+  for (const key of ['approvedAt', 'verdictAt', 'reminderAt'] as const) {
+    const value = optionalText(o[key], `proposal.${key}`, 64);
+    if (value) proposal[key] = value;
+  }
+  return proposal;
 }
 
 function parseDoc(raw: unknown): DocRef {

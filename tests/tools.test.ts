@@ -104,7 +104,7 @@ describe('AI 工具面', () => {
     const project = await makeProject();
     await call('proj_proposal_add', { projectId: project.id, title: '提案A', body: '内容' });
     const proposal = (JSON.parse(await call('proj_show', { projectId: project.id })) as Project).proposals[0]!;
-    await call('proj_proposal_update', { projectId: project.id, proposalId: proposal.id, status: 'review' });
+    await call('proj_proposal_update', { projectId: project.id, proposalId: proposal.id, status: 'review', prediction: '通过后重复错误会下降' });
     await expect(
       call('proj_proposal_update', { projectId: project.id, proposalId: proposal.id, status: 'approved' }),
     ).rejects.toThrow(/人类/);
@@ -204,5 +204,28 @@ describe('AI 工具面', () => {
     expect(await call('proj_show', { projectId: project.id })).toContain('经验卡提示');
     await svc.panelInvoke('settings', 'experienceRemove', [card.id]);
     expect((await svc.listExperience()).some((c) => c.id === card.id)).toBe(false);
+  });
+
+  it('提案账本:通过前必须有预测,裁决只能人类', async () => {
+    const project = await makeProject();
+    await call('proj_proposal_add', { projectId: project.id, title: '账本提案', body: '内容' });
+    const proposal = (JSON.parse(await call('proj_show', { projectId: project.id })) as Project).proposals[0]!;
+    await expect(svc.decideProposal(project.id, proposal.id, 'approved', '同意', 'human')).rejects.toThrow(/预测/);
+    await call('proj_proposal_update', {
+      projectId: project.id,
+      proposalId: proposal.id,
+      prediction: '经验卡会让重复错误下降',
+      windowHours: 1,
+      metrics: 'doc.write 失败数',
+    });
+    await expect(svc.decideProposalVerdict(project.id, proposal.id, 'pass', 'x', undefined, 'ai')).rejects.toThrow(/人类/);
+    await svc.decideProposal(project.id, proposal.id, 'approved', '同意', 'human');
+    let after = (JSON.parse(await call('proj_show', { projectId: project.id })) as Project).proposals[0]!;
+    expect(after.approvedAt).toBeTruthy();
+    expect(after.verdict).toBeUndefined();
+    await svc.panelInvoke('project', 'decideVerdict', [project.id, proposal.id, 'pass', '达到预期', '失败数 0']);
+    after = (JSON.parse(await call('proj_show', { projectId: project.id })) as Project).proposals[0]!;
+    expect(after.verdict).toBe('pass');
+    expect(after.verdictAt).toBeTruthy();
   });
 });

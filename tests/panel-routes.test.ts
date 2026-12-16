@@ -42,7 +42,7 @@ describe('面板快捷路由', () => {
     const project = await makeProject();
     let current = await svc.addProposal(project.id, { title: '提案', body: '正文' }, 'human');
     const proposal = current.proposals[0]!;
-    await svc.panelInvoke('overview', 'updateProposal', [project.id, proposal.id, { status: 'review' }]);
+    await svc.panelInvoke('overview', 'updateProposal', [project.id, proposal.id, { status: 'review', prediction: '通过后重复错误会下降' }]);
     await svc.panelInvoke('overview', 'decideProposal', [project.id, proposal.id, 'approved', '同意']);
     current = await svc.getProject(project.id);
     expect(current.proposals[0]!.status).toBe('approved');
