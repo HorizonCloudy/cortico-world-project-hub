@@ -414,22 +414,15 @@ export class ProjectHubService {
     expectedRevision?: number,
   ): Promise<Project> {
     if (patch.status === 'archived' && actor !== 'human') throw new Error('归档项目只能由人类在面板操作');
-    const next = await this.store.update(
-      id,
-      expectedRevision,
-      (project) => {
-        if (patch.name !== undefined) project.name = cleanText(patch.name, LIMITS.name, '项目名');
-        if (patch.summary !== undefined) project.summary = cleanText(patch.summary, LIMITS.summary, '项目摘要', { allowEmpty: true });
-        if (patch.status !== undefined) {
-          if (!isProjectStatus(patch.status)) throw new ModelError('项目状态非法');
-          project.status = patch.status;
-        }
-        if (patch.tags !== undefined) project.tags = cleanTags(patch.tags);
-      },
-      { actor, action: 'project.update' },
-    );
-    await this.autoSync(next);
-    return next;
+    return this.mutate(id, { actor, action: 'project.update', expectedRevision }, (project) => {
+      if (patch.name !== undefined) project.name = cleanText(patch.name, LIMITS.name, '项目名');
+      if (patch.summary !== undefined) project.summary = cleanText(patch.summary, LIMITS.summary, '项目摘要', { allowEmpty: true });
+      if (patch.status !== undefined) {
+        if (!isProjectStatus(patch.status)) throw new ModelError('项目状态非法');
+        project.status = patch.status;
+      }
+      if (patch.tags !== undefined) project.tags = cleanTags(patch.tags);
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -475,6 +468,20 @@ export class ProjectHubService {
     } catch (error) {
       this.log.warn(`自动同步项目文档失败:${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /**
+   * 变更内核:锁、revision、审计在 store.update 里;这里统一补「变更后同步」。
+   * 领域写方法都经它,不再各自记得调用 autoSync。sync:false 用于不影响主文件夹文档的变更。
+   */
+  private async mutate(
+    id: string,
+    meta: { actor: Actor; action: string; expectedRevision?: number; sync?: boolean },
+    reducer: (project: Project) => void,
+  ): Promise<Project> {
+    const next = await this.store.update(id, meta.expectedRevision, reducer, { actor: meta.actor, action: meta.action });
+    if (meta.sync !== false) await this.autoSync(next);
+    return next;
   }
 
   private async syncDocs(project: Project, opts: { create: boolean }): Promise<string[]> {
@@ -611,10 +618,7 @@ export class ProjectHubService {
   // -------------------------------------------------------------------------
 
   async addStep(id: string, input: { title: unknown; order?: unknown }, actor: Actor): Promise<Project> {
-    const next = await this.store.update(
-      id,
-      undefined,
-      (project) => {
+    return this.mutate(id, { actor, action: 'step.add' }, (project) => {
         assertCapacity(project.steps, LIMITS.steps, '步骤');
         const now = this.now();
         project.steps.push({
@@ -625,18 +629,11 @@ export class ProjectHubService {
           createdAt: now,
           updatedAt: now,
         });
-      },
-      { actor, action: 'step.add' },
-    );
-    await this.autoSync(next);
-    return next;
+    });
   }
 
   async updateStep(id: string, stepId: string, patch: { title?: unknown; status?: unknown; order?: unknown }, actor: Actor): Promise<Project> {
-    const next = await this.store.update(
-      id,
-      undefined,
-      (project) => {
+    return this.mutate(id, { actor, action: 'step.update' }, (project) => {
         const step = project.steps.find((s) => s.id === stepId);
         if (!step) throw new ModelError(`步骤不存在:${stepId}`);
         if (patch.title !== undefined) step.title = cleanText(patch.title, LIMITS.title, '步骤标题');
@@ -646,11 +643,7 @@ export class ProjectHubService {
         }
         if (patch.order !== undefined && Number.isFinite(patch.order)) step.order = Number(patch.order);
         step.updatedAt = this.now();
-      },
-      { actor, action: 'step.update' },
-    );
-    await this.autoSync(next);
-    return next;
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -658,10 +651,7 @@ export class ProjectHubService {
   // -------------------------------------------------------------------------
 
   async addTodo(id: string, input: { title: unknown; detail?: unknown; stepId?: unknown; priority?: unknown }, actor: Actor): Promise<Project> {
-    const next = await this.store.update(
-      id,
-      undefined,
-      (project) => {
+    return this.mutate(id, { actor, action: 'todo.add' }, (project) => {
         assertCapacity(project.todos, LIMITS.todos, '任务');
         const now = this.now();
         const stepId = input.stepId === undefined || input.stepId === null || input.stepId === '' ? undefined : String(input.stepId);
@@ -677,11 +667,7 @@ export class ProjectHubService {
           createdAt: now,
           updatedAt: now,
         });
-      },
-      { actor, action: 'todo.add' },
-    );
-    await this.autoSync(next);
-    return next;
+    });
   }
 
   async updateTodo(
@@ -691,10 +677,7 @@ export class ProjectHubService {
     actor: Actor,
   ): Promise<Project> {
     if (patch.status === 'done') throw new Error('完成任务请用 proj_todo_done(会记录完成时间)');
-    const next = await this.store.update(
-      id,
-      undefined,
-      (project) => {
+    return this.mutate(id, { actor, action: 'todo.update' }, (project) => {
         const todo = project.todos.find((t) => t.id === todoId);
         if (!todo) throw new ModelError(`任务不存在:${todoId}`);
         if (patch.title !== undefined) todo.title = cleanText(patch.title, LIMITS.title, '任务标题');
@@ -713,18 +696,11 @@ export class ProjectHubService {
           todo.stepId = stepId;
         }
         todo.updatedAt = this.now();
-      },
-      { actor, action: 'todo.update' },
-    );
-    await this.autoSync(next);
-    return next;
+    });
   }
 
   async completeTodo(id: string, todoId: string, note: string | undefined, actor: Actor): Promise<Project> {
-    const next = await this.store.update(
-      id,
-      undefined,
-      (project) => {
+    return this.mutate(id, { actor, action: 'todo.done' }, (project) => {
         const todo = project.todos.find((t) => t.id === todoId);
         if (!todo) throw new ModelError(`任务不存在:${todoId}`);
         todo.status = 'done';
@@ -734,11 +710,7 @@ export class ProjectHubService {
           const extra = cleanText(note, LIMITS.detail, '完成说明');
           todo.detail = todo.detail ? `${todo.detail}\n${extra}` : extra;
         }
-      },
-      { actor, action: 'todo.done' },
-    );
-    await this.autoSync(next);
-    return next;
+    });
   }
 
   // -------------------------------------------------------------------------
