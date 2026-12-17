@@ -1,0 +1,309 @@
+/**
+ * Harness 执行通道:只负责「怎么跑」,不持有状态机。
+ *
+ * 两条通道实现同一接口:
+ * - cli:人类白名单里的外部命令。spawn 不套 shell、cwd 钉在纳管目录内、环境变量按白名单过滤、
+ *   有超时与输出上限、可取消;租约到期由 sweep 兜底。
+ * - cognition:宿主提供的 host.cognition(可选),不启动子进程。
+ *
+ * 通道把结局交给 HarnessLedger.finish();终态守卫保证晚到的结果不能改写已判定的状态。
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import type { CognitionHost } from 'cortico/core/types.ts';
+import type { HarnessEntryConfig } from '../config.ts';
+import type { HarnessChannelKind, HarnessLedger, HarnessRun } from './harness-ledger.ts';
+
+const TAIL = 4000;
+const PLACEHOLDER = /\{(promptFile|projectRoot|runId)\}/g;
+
+/** 一条执行通道。execute 返回时终态已(尝试)写回账本。 */
+export interface HarnessChannel {
+  readonly kind: HarnessChannelKind;
+  /** 通道在当前部署里是否可用。 */
+  available(): boolean;
+  /** 执行一条已进入 running 的运行;entry 只有 cli 通道需要。 */
+  execute(run: HarnessRun, entry?: HarnessEntryConfig): Promise<void>;
+  /** 请求取消;返回 true 表示有执行者会在收尾时写终态,false 表示需要调用方直接判终态。 */
+  cancel(run: HarnessRun): Promise<boolean>;
+  /** 宿主停止:终止所有在跑的东西,不写账本(账本由调用方收尾)。 */
+  dispose(): void;
+}
+
+/** 校验白名单条目的参数模板,在排队之前就失败。 */
+export function validateEntryTemplate(entry: HarnessEntryConfig): void {
+  if (!entry.command || /[\r\n\u0000]/.test(entry.command)) throw new Error(`Harness ${entry.id} 的 command 非法`);
+  for (const arg of entry.args) {
+    const stripped = arg.replace(PLACEHOLDER, '');
+    // 只拦「像占位符」的命名花括号;`{}` 或代码里的对象字面量是合法参数内容。
+    if (/\{[A-Za-z][A-Za-z0-9_-]*\}/.test(stripped)) throw new Error(`Harness ${entry.id} 的参数含未知占位符:${arg}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CLI 通道
+// ---------------------------------------------------------------------------
+
+export interface CliChannelDeps {
+  ledger: HarnessLedger;
+  logDir: string;
+  timeoutMs: () => number;
+  maxOutputBytes: () => number;
+  secret: (name: string) => string;
+}
+
+export class CliChannel implements HarnessChannel {
+  readonly kind = 'cli' as const;
+  private readonly deps: CliChannelDeps;
+  private readonly children = new Map<string, ChildProcess>();
+  private readonly closing = new Map<string, Promise<void>>();
+
+  constructor(deps: CliChannelDeps) {
+    this.deps = deps;
+  }
+
+  available(): boolean {
+    return true;
+  }
+
+  async execute(run: HarnessRun, entry?: HarnessEntryConfig): Promise<void> {
+    const ledger = this.deps.ledger;
+    if (!entry) {
+      await ledger.finish(run, { status: 'failed', error: '该 Harness 已从白名单移除,无法执行' });
+      return;
+    }
+    const cwd = run.cwd;
+    if (!cwd) {
+      await ledger.finish(run, { status: 'failed', error: '没有可用的工作目录' });
+      return;
+    }
+    const timeout = entry.timeoutMs > 0 ? entry.timeoutMs : this.deps.timeoutMs();
+    // 租约 = 超时 + 宽限;即使取消逻辑失灵,到期也会被 sweep 强制终止。
+    await ledger.lease(run, new Date(Date.now() + timeout + 60000).toISOString());
+    const cap = Math.min(entry.maxOutputBytes > 0 ? entry.maxOutputBytes : this.deps.maxOutputBytes(), this.deps.maxOutputBytes());
+    let stdout = '';
+    let stderr = '';
+    let size = 0;
+    let truncated = false;
+    const append = (chunk: Buffer, which: 'out' | 'err'): void => {
+      if (size >= cap) {
+        truncated = true;
+        return;
+      }
+      const room = cap - size;
+      const slice = chunk.subarray(0, room);
+      size += slice.length;
+      if (slice.length < chunk.length) truncated = true;
+      if (which === 'out') stdout += slice.toString('utf8');
+      else stderr += slice.toString('utf8');
+    };
+
+    const args = await this.buildArgs(run, entry);
+    // 启动前的 await 期间可能已被取消/拒绝;这时不许再 spawn。
+    if (run.status !== 'running' || run.cancelRequested) return;
+    const env = this.buildEnv(entry, run);
+    let child: ChildProcess;
+    try {
+      child = spawn(entry.command, args, {
+        shell: false,
+        cwd,
+        env,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      await ledger.finish(run, { status: 'failed', error: `无法启动:${error instanceof Error ? error.message : String(error)}` });
+      return;
+    }
+    this.children.set(run.id, child);
+    child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'out'));
+    child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'err'));
+    child.on('error', (error) => {
+      run.error = `子进程错误:${error.message}`;
+    });
+    const timer = setTimeout(() => {
+      run.timedOut = true;
+      this.kill(child);
+    }, timeout);
+    const closed = new Promise<void>((resolve) => {
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        this.children.delete(run.id);
+        this.closing.delete(run.id);
+        run.exitCode = code;
+        resolve();
+      });
+    });
+    this.closing.set(run.id, closed);
+    child.stdin?.on('error', () => {});
+    if (entry.stdinPrompt) child.stdin?.end(run.prompt);
+    else child.stdin?.end();
+    await closed;
+
+    const combined = [
+      stdout ? `--- stdout ---\n${stdout}` : '',
+      stderr ? `--- stderr ---\n${stderr}` : '',
+      truncated ? `--- 输出已截断(上限 ${cap} 字节) ---` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const outputTail = combined.slice(-TAIL);
+    let outputFile: string | undefined;
+    try {
+      await fs.mkdir(this.deps.logDir, { recursive: true });
+      const file = path.join(this.deps.logDir, `${run.id}.log`);
+      const header = [
+        `# harness ${entry.id} (${entry.command})`,
+        `# cwd ${cwd}`,
+        `# started ${run.startedAt}`,
+        `# exit ${run.exitCode ?? 'null'}${run.timedOut ? ' (timeout)' : ''}${run.cancelRequested ? ' (cancelled)' : ''}`,
+        '',
+      ].join('\n');
+      await fs.writeFile(file, `${header}${combined}\n`, 'utf8');
+      outputFile = file;
+    } catch {
+      outputFile = undefined;
+    }
+    const status = run.cancelRequested
+      ? 'cancelled'
+      : run.timedOut
+        ? 'failed'
+        : run.exitCode === 0
+          ? 'succeeded'
+          : 'failed';
+    const reason = run.timedOut
+      ? `超时(${timeout}ms)已终止`
+      : run.cancelRequested
+        ? '已取消'
+        : run.exitCode === 0
+          ? undefined
+          : `退出码 ${run.exitCode ?? 'null'}${run.error ? `:${run.error}` : ''}`;
+    await ledger.finish(run, { status, exitCode: run.exitCode ?? undefined, error: reason, outputTail, outputFile });
+  }
+
+  async cancel(run: HarnessRun): Promise<boolean> {
+    const child = this.children.get(run.id);
+    if (!child) return false;
+    this.kill(child);
+    const closed = this.closing.get(run.id);
+    if (closed) await Promise.race([closed, new Promise((r) => setTimeout(r, 5000))]);
+    return true;
+  }
+
+  dispose(): void {
+    for (const child of this.children.values()) this.kill(child);
+    this.children.clear();
+  }
+
+  private async buildArgs(run: HarnessRun, entry: HarnessEntryConfig): Promise<string[]> {
+    let promptFile = '';
+    if (entry.args.some((a) => a.includes('{promptFile}'))) {
+      await fs.mkdir(this.deps.logDir, { recursive: true });
+      promptFile = path.join(this.deps.logDir, `${run.id}-prompt.txt`);
+      await fs.writeFile(promptFile, run.prompt, 'utf8');
+    }
+    return entry.args.map((arg) =>
+      arg
+        .replace(/\{runId\}/g, run.id)
+        .replace(/\{projectRoot\}/g, run.cwd ?? '')
+        .replace(/\{promptFile\}/g, promptFile),
+    );
+  }
+
+  private buildEnv(entry: HarnessEntryConfig, run: HarnessRun): NodeJS.ProcessEnv {
+    const base = ['PATH', 'Path', 'PATHEXT', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'LC_ALL'];
+    const env: NodeJS.ProcessEnv = {};
+    for (const name of base) {
+      const value = process.env[name];
+      if (value !== undefined) env[name] = value;
+    }
+    for (const name of entry.envAllow) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+      const fromProcess = process.env[name];
+      if (fromProcess !== undefined) env[name] = fromProcess;
+      else {
+        try {
+          const value = this.deps.secret(name);
+          if (value) env[name] = value;
+        } catch {
+          // 部署里没有这个密钥,不传。
+        }
+      }
+    }
+    env.PROJECT_HUB_RUN_ID = run.id;
+    if (run.cwd) env.PROJECT_HUB_PROJECT_ROOT = run.cwd;
+    return env;
+  }
+
+  private kill(child: ChildProcess): void {
+    const pid = child.pid;
+    if (!pid) return;
+    if (process.platform === 'win32') {
+      // Windows 上 child.kill() 只结束直接子进程;固定参数的 taskkill 连进程树一起收。
+      try {
+        const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        killer.on('error', () => {});
+      } catch {
+        try {
+          child.kill();
+        } catch {
+          // 已经退出。
+        }
+      }
+    } else {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // 已经退出。
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 认知通道
+// ---------------------------------------------------------------------------
+
+export interface CognitionChannelDeps {
+  ledger: HarnessLedger;
+  host: () => CognitionHost | undefined;
+}
+
+export class CognitionChannel implements HarnessChannel {
+  readonly kind = 'cognition' as const;
+  private readonly deps: CognitionChannelDeps;
+
+  constructor(deps: CognitionChannelDeps) {
+    this.deps = deps;
+  }
+
+  available(): boolean {
+    return !!this.deps.host();
+  }
+
+  async execute(run: HarnessRun): Promise<void> {
+    const host = this.deps.host();
+    if (!host) {
+      await this.deps.ledger.finish(run, { status: 'failed', error: '当前部署没有 host.cognition 通道;请改用外部 CLI Harness' });
+      return;
+    }
+    try {
+      const result = await host.request({ brief: run.prompt });
+      if ('text' in result) {
+        await this.deps.ledger.finish(run, { status: 'succeeded', outputTail: result.text.slice(-TAIL) });
+      } else {
+        await this.deps.ledger.finish(run, { status: 'failed', error: result.error });
+      }
+    } catch (error) {
+      await this.deps.ledger.finish(run, { status: 'failed', error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /** host.request 没有中止接口:取消由账本直接判终态,晚到的结果被守卫拒绝。 */
+  async cancel(): Promise<boolean> {
+    return false;
+  }
+
+  dispose(): void {}
+}

@@ -1,62 +1,22 @@
 /**
- * Agent Harness 委派。
+ * Agent Harness 委派:门面。
  *
- * 两条通道:
- * - cli:人类白名单里的外部命令。spawn 不套 shell、cwd 钉在纳管目录内、环境变量按白名单过滤、
- *   有超时与输出上限、可取消;默认还要人类在面板里批准。
- * - cognition:宿主提供的 host.cognition(可选),不启动子进程。
+ * 职责被拆成两层,这里只做编排:
+ * - HarnessLedger(harness-ledger.ts):状态机、审批栅栏、持久化、租约;
+ * - HarnessChannel(harness-channel.ts):cli 与 cognition 两条执行通道,同一接口。
  *
  * 运行记录持久化到 runs.json;宿主重启时 in-flight 记录标为 interrupted,不留下假运行。
  */
-import { spawn, type ChildProcess } from 'node:child_process';
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
 import type { HarnessEntryConfig } from '../config.ts';
 import { newId } from './model.ts';
-import { writeJsonAtomic } from './persist.ts';
+import { HarnessLedger, type HarnessChannelKind, type HarnessRun } from './harness-ledger.ts';
+import { CliChannel, CognitionChannel, validateEntryTemplate, type HarnessChannel } from './harness-channel.ts';
+
+export type { HarnessChannelKind, HarnessOutcome, HarnessRun, HarnessStatus, TerminalStatus } from './harness-ledger.ts';
 
 /** 清单条目的形状由配置层拥有(config.ts);这里用同义名,避免两份声明漂移。 */
 export type HarnessEntry = HarnessEntryConfig;
-
-export type HarnessStatus =
-  | 'pending-approval'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted';
-
-export interface HarnessRun {
-  id: string;
-  harnessId: string;
-  channel: 'cli' | 'cognition';
-  status: HarnessStatus;
-  projectId?: string;
-  todoId?: string;
-  /** 委派的任务说明;会写进子进程 stdin 或 prompt 文件。 */
-  prompt: string;
-  /** 已解析的工作目录。 */
-  cwd?: string;
-  createdAt: string;
-  startedAt?: string;
-  endedAt?: string;
-  exitCode?: number | null;
-  outputTail?: string;
-  outputFile?: string;
-  error?: string;
-  requestedBy: 'ai' | 'human';
-  approvedBy?: 'human';
-  approvedAt?: string;
-  cancelRequested?: boolean;
-  timedOut?: boolean;
-  /** 状态修订号:每次状态变化 +1;审批必须带期望值,过期即拒(STALE_APPROVAL)。 */
-  rev: number;
-  /** 第几次执行尝试。 */
-  attempt?: number;
-  /** 租约到期时间;过期由 sweep 强制终止,防止「忘了取消」的长跑。 */
-  leaseUntil?: string;
-}
 
 export interface HarnessRequestInput {
   harnessId: string;
@@ -82,110 +42,97 @@ export interface HarnessDeps {
   now: () => string;
 }
 
-const MAX_RUNS = 200;
 const MAX_PROMPT = 20000;
-const TAIL = 4000;
-const PLACEHOLDER = /\{(promptFile|projectRoot|runId)\}/g;
-
-function isRun(value: unknown): value is HarnessRun {
-  if (!value || typeof value !== 'object') return false;
-  const o = value as Record<string, unknown>;
-  return (
-    typeof o.id === 'string' &&
-    typeof o.harnessId === 'string' &&
-    typeof o.status === 'string' &&
-    typeof o.prompt === 'string' &&
-    typeof o.createdAt === 'string'
-  );
-}
+/** 租约清理间隔:到期后最多这么久就会被强制终止。 */
+const LEASE_SWEEP_MS = 30_000;
 
 export class HarnessRunner {
   private readonly deps: HarnessDeps;
-  private runs: HarnessRun[] = [];
-  private readonly children = new Map<string, ChildProcess>();
-  private readonly closing = new Map<string, Promise<void>>();
-  private loaded = false;
+  private readonly ledger: HarnessLedger;
+  private readonly cli: CliChannel;
+  private readonly cognition: CognitionChannel;
+  private leaseSweeper?: ReturnType<typeof setInterval>;
 
   constructor(deps: HarnessDeps) {
     this.deps = deps;
+    this.ledger = new HarnessLedger({ runsFile: deps.runsFile, now: deps.now, emit: deps.emit });
+    this.cli = new CliChannel({
+      ledger: this.ledger,
+      logDir: deps.logDir,
+      timeoutMs: deps.timeoutMs,
+      maxOutputBytes: deps.maxOutputBytes,
+      secret: deps.secret,
+    });
+    this.cognition = new CognitionChannel({ ledger: this.ledger, host: deps.cognition });
+  }
+
+  private channel(kind: HarnessChannelKind): HarnessChannel {
+    return kind === 'cli' ? this.cli : this.cognition;
   }
 
   async load(): Promise<void> {
-    try {
-      const raw: unknown = JSON.parse(await fs.readFile(this.deps.runsFile, 'utf8'));
-      this.runs = Array.isArray(raw)
-        ? raw.filter(isRun).map((run) => ({ ...run, rev: Number.isFinite(run.rev) ? run.rev : 0 }))
-        : [];
-    } catch {
-      this.runs = [];
+    await this.ledger.load();
+  }
+
+  /**
+   * 启动租约清理定时器(宿主 mount 时调用)。
+   * 查询不再顺手做清理,所以需要有人按时间驱动它;unref 不拖住宿主退出。
+   */
+  startLeaseSweep(intervalMs = LEASE_SWEEP_MS): void {
+    if (this.leaseSweeper) return;
+    this.leaseSweeper = setInterval(() => {
+      void this.sweep();
+    }, intervalMs);
+    this.leaseSweeper.unref?.();
+  }
+
+  stopLeaseSweep(): void {
+    if (this.leaseSweeper) clearInterval(this.leaseSweeper);
+    this.leaseSweeper = undefined;
+  }
+
+  /** 租约到期的运行强制终止。显式命令,不是查询的副作用。 */
+  async sweep(): Promise<void> {
+    for (const run of this.ledger.expiredLeases()) {
+      run.cancelRequested = true;
+      // 先同步进入终态,再杀进程:close 回调晚到时会被终态守卫拒绝。
+      const finishing = this.ledger.finish(run, { status: 'failed', error: '租约到期,已强制终止' });
+      await this.channel(run.channel).cancel(run);
+      await finishing;
     }
-    this.loaded = true;
   }
 
-  /** 状态修订号 +1;审批栅栏靠它判断「这条审批是不是已经过期」。 */
-  private bump(run: HarnessRun): void {
-    run.rev = (Number.isFinite(run.rev) ? run.rev : 0) + 1;
-  }
-
-  private async save(): Promise<void> {
-    await writeJsonAtomic(this.deps.runsFile, this.runs.slice(-MAX_RUNS));
-  }
-
-  private get(id: string): HarnessRun {
-    const run = this.runs.find((r) => r.id === id);
-    if (!run) throw new Error(`委派运行不存在:${id}`);
-    return run;
-  }
-
+  /** 纯查询:不改状态、不落盘、不杀进程。 */
   pending(): HarnessRun[] {
-    return this.runs.filter((r) => r.status === 'pending-approval').map((r) => ({ ...r }));
+    return this.ledger.pending();
   }
 
+  /** 纯查询:最近运行(新的在前)。 */
   recent(limit = 20): HarnessRun[] {
-    return this.runs.slice(-limit).reverse().map((r) => ({ ...r }));
+    return this.ledger.recent(limit);
   }
 
+  /** 纯查询:单条或最近运行。 */
   status(id?: string): HarnessRun | HarnessRun[] {
-    this.sweep();
-    if (id) return { ...this.get(id) };
+    if (id) return { ...this.ledger.get(id) };
     return this.recent();
   }
 
-  /** 租约过期的运行强制终止;每次查询状态时顺手做,不需要额外定时器。 */
-  private sweep(): void {
-    const now = Date.now();
-    for (const run of this.runs) {
-      if (run.status !== 'running' || !run.leaseUntil) continue;
-      if (Date.parse(run.leaseUntil) > now) continue;
-      const child = this.children.get(run.id);
-      if (child) this.kill(child);
-      run.cancelRequested = true;
-      void this.finish(run, 'failed', undefined, '租约到期,已强制终止');
-    }
-  }
-
-  /** 校验白名单条目的参数模板,在排队之前就失败。 */
-  private validateTemplate(entry: HarnessEntry): void {
-    if (!entry.command || /[\r\n\u0000]/.test(entry.command)) throw new Error(`Harness ${entry.id} 的 command 非法`);
-    for (const arg of entry.args) {
-      const stripped = arg.replace(PLACEHOLDER, '');
-      // 只拦「像占位符」的命名花括号;`{}` 或代码里的对象字面量是合法参数内容。
-      if (/\{[A-Za-z][A-Za-z0-9_-]*\}/.test(stripped)) throw new Error(`Harness ${entry.id} 的参数含未知占位符:${arg}`);
-    }
-  }
-
   async request(input: HarnessRequestInput): Promise<HarnessRun> {
-    if (!this.loaded) await this.load();
+    await this.ledger.ensureLoaded();
     const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
     if (!prompt) throw new Error('prompt 不能为空');
     if (prompt.length > MAX_PROMPT) throw new Error(`prompt 超过 ${MAX_PROMPT} 字符上限`);
-    if (input.harnessId === 'cognition') return this.requestCognition(prompt, input);
+    if (input.harnessId === 'cognition') {
+      if (!this.cognition.available()) throw new Error('当前部署没有 host.cognition 通道;请改用外部 CLI Harness');
+      return this.requestCognition(prompt, input);
+    }
     const entry = this.deps.entries().find((e) => e.id === input.harnessId);
     if (!entry) {
       const ids = this.deps.entries().map((e) => e.id);
       throw new Error(`Harness 不在白名单:${input.harnessId}。可用:${ids.length ? ids.join(', ') : '(空,需人类在面板配置)'}`);
     }
-    this.validateTemplate(entry);
+    validateEntryTemplate(entry);
     const cwd = await this.deps.resolveCwd(entry.cwd === 'project' ? input.projectRoot : undefined);
     const run: HarnessRun = {
       id: newId('h'),
@@ -200,20 +147,19 @@ export class HarnessRunner {
       requestedBy: input.requestedBy,
       rev: 1,
     };
-    this.runs.push(run);
-    await this.save();
-    this.deps.emit(run);
+    await this.ledger.create(run);
     if (run.status === 'running') {
-      void this.execute(run, entry).catch(async (error) => {
-        await this.finish(run, 'failed', undefined, error instanceof Error ? error.message : String(error));
-      });
+      await this.ledger.begin(run);
+      this.dispatch(run, entry);
     }
     return { ...run };
   }
 
+  /**
+   * 认知通道是同步结果:调用方直接拿到最终状态。
+   * (CLI 通道是长跑,靠事件与状态查询收尾。)
+   */
   private async requestCognition(prompt: string, input: HarnessRequestInput): Promise<HarnessRun> {
-    const host = this.deps.cognition();
-    if (!host) throw new Error('当前部署没有 host.cognition 通道;请改用外部 CLI Harness');
     const run: HarnessRun = {
       id: newId('h'),
       harnessId: 'cognition',
@@ -223,72 +169,52 @@ export class HarnessRunner {
       todoId: input.todoId,
       prompt,
       createdAt: this.deps.now(),
-      startedAt: this.deps.now(),
       requestedBy: input.requestedBy,
       rev: 1,
     };
-    this.runs.push(run);
-    await this.save();
-    this.deps.emit(run);
-    try {
-      const result = await host.request({ brief: prompt });
-      if ('text' in result) {
-        run.status = 'succeeded';
-        run.outputTail = result.text.slice(-TAIL);
-      } else {
-        run.status = 'failed';
-        run.error = result.error;
-      }
-    } catch (error) {
-      run.status = 'failed';
-      run.error = error instanceof Error ? error.message : String(error);
-    }
-    run.endedAt = this.deps.now();
-    await this.save().catch(() => {});
-    this.deps.emit(run);
+    await this.ledger.create(run);
+    await this.ledger.begin(run);
+    await this.cognition.execute(run);
     return { ...run };
+  }
+
+  /** 后台执行;通道内部的失败也要落到账本,不能只留一个未处理的 rejection。 */
+  private dispatch(run: HarnessRun, entry?: HarnessEntry): void {
+    void this.channel(run.channel)
+      .execute(run, entry)
+      .catch(async (error) => {
+        await this.ledger.finish(run, { status: 'failed', error: error instanceof Error ? error.message : String(error) });
+      });
   }
 
   /** 人类批准一条待审运行并启动它。expectedRev 是面板渲染时看到的修订号,过期即拒。 */
   async approve(id: string, actor: 'human', expectedRev?: number): Promise<HarnessRun> {
     if (actor !== 'human') throw new Error('只有人类可以批准 Harness 运行');
-    const run = this.get(id);
-    if (expectedRev !== undefined && expectedRev !== run.rev) {
-      throw new Error(`[STALE_APPROVAL] 这条审批已过期(期望 rev ${expectedRev},当前 ${run.rev});请刷新面板后再试`);
-    }
-    if (run.status !== 'pending-approval') throw new Error(`运行不在待审批状态:${run.status}`);
-    const entry = this.deps.entries().find((e) => e.id === run.harnessId);
+    const entry = this.deps.entries().find((e) => e.id === this.ledger.get(id).harnessId);
     if (!entry) throw new Error('该 Harness 已从白名单移除,无法执行');
-    run.approvedBy = 'human';
-    run.approvedAt = this.deps.now();
-    void this.execute(run, entry).catch(async (error) => {
-      await this.finish(run, 'failed', undefined, error instanceof Error ? error.message : String(error));
-    });
+    const run = await this.ledger.approve(id, expectedRev);
+    this.dispatch(run, entry);
     return { ...run };
   }
 
   async deny(id: string, actor: 'human'): Promise<HarnessRun> {
     if (actor !== 'human') throw new Error('只有人类可以拒绝 Harness 运行');
-    const run = this.get(id);
+    const run = this.ledger.get(id);
     if (run.status !== 'pending-approval') throw new Error(`运行不在待审批状态:${run.status}`);
-    await this.finish(run, 'cancelled', undefined, '被人类拒绝');
+    await this.ledger.finish(run, { status: 'cancelled', error: '被人类拒绝' });
     return { ...run };
   }
 
   async cancel(id: string): Promise<HarnessRun> {
-    const run = this.get(id);
+    const run = this.ledger.get(id);
     if (run.status === 'pending-approval') {
-      await this.finish(run, 'cancelled', undefined, '已取消(未执行)');
+      await this.ledger.finish(run, { status: 'cancelled', error: '已取消(未执行)' });
       return { ...run };
     }
     if (run.status === 'running') {
       run.cancelRequested = true;
-      const child = this.children.get(id);
-      if (child) {
-        this.kill(child);
-        const closed = this.closing.get(id);
-        if (closed) await Promise.race([closed, new Promise((r) => setTimeout(r, 5000))]);
-      } else await this.finish(run, 'cancelled', undefined, '已取消');
+      const willFinish = await this.channel(run.channel).cancel(run);
+      if (!willFinish) await this.ledger.finish(run, { status: 'cancelled', error: '已取消' });
       return { ...run };
     }
     throw new Error(`只有待审批或运行中的委派可以取消(当前 ${run.status})`);
@@ -296,225 +222,14 @@ export class HarnessRunner {
 
   /** 宿主重启后调用:把上次 in-flight 的记录标成 interrupted。 */
   async resumeInterrupted(): Promise<number> {
-    if (!this.loaded) await this.load();
-    let count = 0;
-    for (const run of this.runs) {
-      if (run.status === 'running') {
-        run.status = 'interrupted';
-        run.endedAt = this.deps.now();
-        run.error = '宿主重启,运行中断';
-        count += 1;
-      }
-    }
-    if (count) await this.save().catch(() => {});
-    return count;
+    await this.ledger.ensureLoaded();
+    return this.ledger.interruptRunning('宿主重启,运行中断');
   }
 
-  /** World 停止时:杀掉子进程,把运行中的记录标成 interrupted。 */
+  /** World 停止时:先把运行中的记录标成 interrupted,再杀掉子进程(晚到的 close 不改写终态)。 */
   async shutdown(): Promise<void> {
-    for (const [id, child] of this.children) {
-      const run = this.runs.find((r) => r.id === id);
-      if (run && run.status === 'running') {
-        run.cancelRequested = true;
-        run.status = 'interrupted';
-        run.endedAt = this.deps.now();
-        run.error = '宿主停止,运行中断';
-      }
-      this.kill(child);
-    }
-    this.children.clear();
-    await this.save().catch(() => {});
-  }
-
-  private async execute(run: HarnessRun, entry: HarnessEntry): Promise<void> {
-    run.status = 'running';
-    run.startedAt = this.deps.now();
-    run.attempt = (run.attempt ?? 0) + 1;
-    this.bump(run);
-    await this.save().catch(() => {});
-    this.deps.emit(run);
-
-    const cwd = run.cwd;
-    if (!cwd) {
-      await this.finish(run, 'failed', undefined, '没有可用的工作目录');
-      return;
-    }
-    const timeout = entry.timeoutMs > 0 ? entry.timeoutMs : this.deps.timeoutMs();
-    // 租约 = 超时 + 宽限;即使取消逻辑失灵,到期也会被 sweep 强制终止。
-    run.leaseUntil = new Date(Date.now() + timeout + 60000).toISOString();
-    const cap = Math.min(entry.maxOutputBytes > 0 ? entry.maxOutputBytes : this.deps.maxOutputBytes(), this.deps.maxOutputBytes());
-    let stdout = '';
-    let stderr = '';
-    let size = 0;
-    let truncated = false;
-    const append = (chunk: Buffer, which: 'out' | 'err'): void => {
-      if (size >= cap) {
-        truncated = true;
-        return;
-      }
-      const room = cap - size;
-      const slice = chunk.subarray(0, room);
-      size += slice.length;
-      if (slice.length < chunk.length) truncated = true;
-      if (which === 'out') stdout += slice.toString('utf8');
-      else stderr += slice.toString('utf8');
-    };
-
-    const args = await this.buildArgs(run, entry);
-    // 启动前的 await 期间可能已被取消/拒绝;这时不许再 spawn。
-    if (run.status !== 'running' || run.cancelRequested) return;
-    const env = this.buildEnv(entry, run);
-    let child: ChildProcess;
-    try {
-      child = spawn(entry.command, args, {
-        shell: false,
-        cwd,
-        env,
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-    } catch (error) {
-      await this.finish(run, 'failed', undefined, `无法启动:${error instanceof Error ? error.message : String(error)}`);
-      return;
-    }
-    this.children.set(run.id, child);
-    child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'out'));
-    child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'err'));
-    child.on('error', (error) => {
-      run.error = `子进程错误:${error.message}`;
-    });
-    const timer = setTimeout(() => {
-      run.timedOut = true;
-      this.kill(child);
-    }, timeout);
-    const closed = new Promise<void>((resolve) => {
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        this.children.delete(run.id);
-        this.closing.delete(run.id);
-        run.exitCode = code;
-        resolve();
-      });
-    });
-    this.closing.set(run.id, closed);
-    child.stdin?.on('error', () => {});
-    if (entry.stdinPrompt) child.stdin?.end(run.prompt);
-    else child.stdin?.end();
-    await closed;
-
-    const combined = [
-      stdout ? `--- stdout ---\n${stdout}` : '',
-      stderr ? `--- stderr ---\n${stderr}` : '',
-      truncated ? `--- 输出已截断(上限 ${cap} 字节) ---` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-    run.outputTail = combined.slice(-TAIL);
-    try {
-      await fs.mkdir(this.deps.logDir, { recursive: true });
-      const file = path.join(this.deps.logDir, `${run.id}.log`);
-      const header = [
-        `# harness ${entry.id} (${entry.command})`,
-        `# cwd ${cwd}`,
-        `# started ${run.startedAt}`,
-        `# exit ${run.exitCode ?? 'null'}${run.timedOut ? ' (timeout)' : ''}${run.cancelRequested ? ' (cancelled)' : ''}`,
-        '',
-      ].join('\n');
-      await fs.writeFile(file, `${header}${combined}\n`, 'utf8');
-      run.outputFile = file;
-    } catch {
-      run.outputFile = undefined;
-    }
-    const status: HarnessStatus = run.cancelRequested
-      ? 'cancelled'
-      : run.timedOut
-        ? 'failed'
-        : run.exitCode === 0
-          ? 'succeeded'
-          : 'failed';
-    const reason = run.timedOut
-      ? `超时(${timeout}ms)已终止`
-      : run.cancelRequested
-        ? '已取消'
-        : run.exitCode === 0
-          ? undefined
-          : `退出码 ${run.exitCode ?? 'null'}${run.error ? `:${run.error}` : ''}`;
-    await this.finish(run, status, run.exitCode ?? undefined, reason);
-  }
-
-  private async buildArgs(run: HarnessRun, entry: HarnessEntry): Promise<string[]> {
-    let promptFile = '';
-    if (entry.args.some((a) => a.includes('{promptFile}'))) {
-      await fs.mkdir(this.deps.logDir, { recursive: true });
-      promptFile = path.join(this.deps.logDir, `${run.id}-prompt.txt`);
-      await fs.writeFile(promptFile, run.prompt, 'utf8');
-    }
-    return entry.args.map((arg) =>
-      arg
-        .replace(/\{runId\}/g, run.id)
-        .replace(/\{projectRoot\}/g, run.cwd ?? '')
-        .replace(/\{promptFile\}/g, promptFile),
-    );
-  }
-
-  private buildEnv(entry: HarnessEntry, run: HarnessRun): NodeJS.ProcessEnv {
-    const base = ['PATH', 'Path', 'PATHEXT', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'LC_ALL'];
-    const env: NodeJS.ProcessEnv = {};
-    for (const name of base) {
-      const value = process.env[name];
-      if (value !== undefined) env[name] = value;
-    }
-    for (const name of entry.envAllow) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
-      const fromProcess = process.env[name];
-      if (fromProcess !== undefined) env[name] = fromProcess;
-      else {
-        try {
-          const value = this.deps.secret(name);
-          if (value) env[name] = value;
-        } catch {
-          // 部署里没有这个密钥,不传。
-        }
-      }
-    }
-    env.PROJECT_HUB_RUN_ID = run.id;
-    if (run.cwd) env.PROJECT_HUB_PROJECT_ROOT = run.cwd;
-    return env;
-  }
-
-  private kill(child: ChildProcess): void {
-    const pid = child.pid;
-    if (!pid) return;
-    if (process.platform === 'win32') {
-      // Windows 上 child.kill() 只结束直接子进程;固定参数的 taskkill 连进程树一起收。
-      try {
-        const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        killer.on('error', () => {});
-      } catch {
-        try {
-          child.kill();
-        } catch {
-          // 已经退出。
-        }
-      }
-    } else {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // 已经退出。
-      }
-    }
-  }
-
-  private async finish(run: HarnessRun, status: HarnessStatus, exitCode?: number, error?: string): Promise<void> {
-    // 已是终态(例如租约 sweep 先判了 failed)就不再被 close 回调改写。
-    if (['succeeded', 'failed', 'cancelled', 'interrupted'].includes(run.status) && run.endedAt) return;
-    run.status = status;
-    run.endedAt = this.deps.now();
-    this.bump(run);
-    if (exitCode !== undefined) run.exitCode = exitCode;
-    if (error) run.error = error;
-    await this.save().catch(() => {});
-    this.deps.emit(run);
+    this.stopLeaseSweep();
+    await this.ledger.interruptRunning('宿主停止,运行中断');
+    this.cli.dispose();
   }
 }

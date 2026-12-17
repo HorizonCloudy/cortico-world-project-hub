@@ -205,6 +205,8 @@ export class ProjectHubService {
     await this.preimages.prune(this.cfg().auditRetentionDays);
     await this.runs.load();
     const interrupted = await this.runs.resumeInterrupted();
+    // 租约清理不再藏在状态查询里,由这个定时器驱动(unmount 时随 shutdown 停止)。
+    this.runs.startLeaseSweep();
     this.docs.start();
     const notice = interrupted
       ? ` 注意:${interrupted} 个 Harness 运行因上次宿主重启而中断,已标记为 interrupted;可在「委派」面板查看并重新发起。`

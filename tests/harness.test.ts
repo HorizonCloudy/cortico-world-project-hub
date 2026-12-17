@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HarnessRunner, type HarnessDeps, type HarnessEntry, type HarnessRun } from '../src/core/harness.ts';
@@ -161,5 +161,109 @@ describe('HarnessRunner', () => {
     await runner.load();
     expect(await runner.resumeInterrupted()).toBe(1);
     expect((runner.status('h_dead') as HarnessRun).status).toBe('interrupted');
+  });
+});
+
+/** 落盘一条「租约已过期、仍在 running」的运行,返回账本文件路径。 */
+async function seedExpiredLeaseRun(): Promise<string> {
+  const runsFile = join(scratch, 'runs.json');
+  await writeFile(
+    runsFile,
+    JSON.stringify([
+      {
+        id: 'h_lease',
+        harnessId: 'sleep',
+        channel: 'cli',
+        status: 'running',
+        prompt: 'x',
+        createdAt: '2026-01-01T00:00:00Z',
+        startedAt: '2026-01-01T00:00:00Z',
+        requestedBy: 'ai',
+        rev: 3,
+        leaseUntil: '2026-01-01T00:00:01Z',
+      },
+    ]),
+  );
+  return runsFile;
+}
+
+describe('HarnessRunner · 账本与通道', () => {
+  it('status() 是纯查询:不清理过期租约,也不改写运行记录', async () => {
+    const runsFile = await seedExpiredLeaseRun();
+    const runner = new HarnessRunner(makeDeps({ runsFile }));
+    await runner.load();
+
+    const seen = runner.status('h_lease') as HarnessRun;
+    expect(seen.status).toBe('running');
+    expect(seen.rev).toBe(3);
+
+    // 查询不得落盘:文件里的记录保持原样。
+    const onDisk = JSON.parse(await readFile(runsFile, 'utf8')) as HarnessRun[];
+    expect(onDisk[0]!.status).toBe('running');
+    expect(onDisk[0]!.rev).toBe(3);
+  });
+
+  it('sweep() 显式清理过期租约:标 failed,给出原因并推进修订号', async () => {
+    const runsFile = await seedExpiredLeaseRun();
+    const runner = new HarnessRunner(makeDeps({ runsFile }));
+    await runner.load();
+
+    await runner.sweep();
+
+    const after = runner.status('h_lease') as HarnessRun;
+    expect(after.status).toBe('failed');
+    expect(after.error).toContain('租约到期');
+    expect(after.rev).toBe(4);
+    expect(after.endedAt).toBeTruthy();
+    const onDisk = JSON.parse(await readFile(runsFile, 'utf8')) as HarnessRun[];
+    expect(onDisk[0]!.status).toBe('failed');
+  });
+
+  it('两个通道走同一套状态迁移(修订号记账一致)', async () => {
+    const cli = new HarnessRunner(makeDeps({ requireApproval: () => false }));
+    const cliRun = await cli.request({ harnessId: 'echo', prompt: 'x', requestedBy: 'ai' });
+    expect(cliRun.status).toBe('running');
+    expect(cliRun.rev).toBe(2); // create=1, begin=2
+    const cliDone = await waitFor(() => cli.status(cliRun.id) as HarnessRun, isTerminal);
+    expect(cliDone.rev).toBe(3); // finish=3
+
+    const host = { request: async () => ({ text: 'ok' }) };
+    const cognition = new HarnessRunner(makeDeps({ cognition: () => host as never }));
+    const cogRun = await cognition.request({ harnessId: 'cognition', prompt: 'x', requestedBy: 'ai' });
+    expect(cogRun.status).toBe('succeeded');
+    expect(cogRun.rev).toBe(3); // create=1, begin=2, finish=3
+    expect(cogRun.outputTail).toBe('ok');
+  });
+
+  it('认知通道的晚到结果不能改写已取消的终态', async () => {
+    let release!: (value: { text: string }) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const host = {
+      request: () =>
+        new Promise<{ text: string }>((resolve) => {
+          release = resolve;
+          markStarted();
+        }),
+    };
+    const runner = new HarnessRunner(makeDeps({ cognition: () => host as never }));
+    await runner.load();
+
+    const inflight = runner.request({ harnessId: 'cognition', prompt: 'x', requestedBy: 'ai' });
+    await started; // 等通道真的发起了请求
+    const run = (runner.status() as HarnessRun[])[0]!;
+    expect(run.status).toBe('running');
+
+    await runner.cancel(run.id);
+    release({ text: 'late result' });
+    const returned = await inflight;
+
+    expect(returned.status).toBe('cancelled');
+    const final = runner.status(run.id) as HarnessRun;
+    expect(final.status).toBe('cancelled');
+    expect(final.outputTail).toBeUndefined();
+    expect(final.rev).toBe(3); // 终态只迁移一次,晚到的结果不再 bump
   });
 });
