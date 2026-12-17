@@ -103,19 +103,35 @@ export interface DocWriteResult {
   backupId?: string;
 }
 
-export interface OverviewState {
-  enabled: boolean;
+/**
+ * 面板状态按面板拆开:每个面板只拿到自己用的字段,不再共享一个宽对象。
+ * 字段增减只影响对应面板的 load()。
+ */
+export interface OverviewPanelState {
   managedDirs: string[];
   projects: ProjectSummary[];
   harnesses: HarnessEntry[];
   pending: HarnessRun[];
-  runs: HarnessRun[];
-  /** 配置面(从 schema 派生,键随 config.ts 自动增减)。 */
-  config: Record<string, unknown>;
   /** 聚合遥测:只有计数,没有正文、路径或参数。 */
   stats: Record<string, number>;
+}
+
+export interface SettingsPanelState {
+  managedDirs: string[];
+  projects: ProjectSummary[];
+  harnesses: HarnessEntry[];
+  /** 配置面(从 schema 派生,键随 config.ts 自动增减)。 */
+  config: Record<string, unknown>;
   backups: BackupEntry[];
   trash: TrashEntry[];
+}
+
+export interface DelegatePanelState {
+  harnesses: HarnessEntry[];
+  pending: HarnessRun[];
+  runs: HarnessRun[];
+  projects: ProjectSummary[];
+  requireApproval: boolean;
 }
 
 /** 只在文件名层面清洗,不改变用户语义;Windows 非法字符换成 -。 */
@@ -1196,7 +1212,8 @@ export class ProjectHubService {
     return result;
   }
 
-  /** 聚合遥测:只有数字与计数,不含正文、路径或参数。 */  async stats(): Promise<Record<string, number>> {
+  /** 聚合遥测:只有数字与计数,不含正文、路径或参数。 */
+  private async stats(): Promise<Record<string, number>> {
     const projects = await this.store.list();
     const cards = await this.experience.list();
     const undo = await this.preimages.list();
@@ -1268,19 +1285,36 @@ export class ProjectHubService {
   // 面板
   // -------------------------------------------------------------------------
 
-  async overview(): Promise<OverviewState> {
+  async overviewState(): Promise<OverviewPanelState> {
     const cfg = this.cfg();
     return {
-      enabled: !!cfg.enabled,
       managedDirs: [...(cfg.managedDirs ?? [])],
       projects: await this.store.list(),
       harnesses: this.listHarnesses(),
       pending: this.pendingRuns(),
-      runs: this.runs.recent(10),
-      config: this.scalarConfig(),
       stats: await this.stats(),
+    };
+  }
+
+  async settingsState(): Promise<SettingsPanelState> {
+    const cfg = this.cfg();
+    return {
+      managedDirs: [...(cfg.managedDirs ?? [])],
+      projects: await this.store.list(),
+      harnesses: this.listHarnesses(),
+      config: this.scalarConfig(),
       backups: await this.store.listBackups(),
       trash: await this.store.listTrash(),
+    };
+  }
+
+  async delegateState(): Promise<DelegatePanelState> {
+    return {
+      harnesses: this.listHarnesses(),
+      pending: this.pendingRuns(),
+      runs: this.runs.recent(20),
+      projects: await this.store.list(),
+      requireApproval: this.cfg().harnessRequireApproval !== false,
     };
   }
 
@@ -1331,7 +1365,7 @@ export class ProjectHubService {
       overview: {
         ...meta,
         addManagedDir: () => this.addManagedDir(str(0), 'human'),
-        state: () => this.overview(),
+        state: () => this.overviewState(),
         get: () => this.getProject(str(0)),
         create: () => this.createProject(obj(0) as { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, 'human'),
         join: () => this.joinProject(obj(0) as { name: unknown; summary?: unknown; rootDir: unknown; tags?: unknown }, 'human'),
@@ -1361,13 +1395,7 @@ export class ProjectHubService {
         undo: () => this.undoWrite(str(0), 'human'),
       },
       delegate: {
-        state: async () => ({
-          harnesses: this.listHarnesses(),
-          pending: this.pendingRuns(),
-          runs: this.runs.recent(20),
-          projects: await this.store.list(),
-          requireApproval: this.cfg().harnessRequireApproval !== false,
-        }),
+        state: () => this.delegateState(),
         approve: () => this.approveHarness(str(0), 'human', typeof args[1] === 'number' ? args[1] : undefined),
         deny: () => this.denyHarness(str(0), 'human'),
         cancel: () => this.cancelHarness(str(0)),
@@ -1376,7 +1404,7 @@ export class ProjectHubService {
       settings: {
         ...data,
         addManagedDir: () => this.addManagedDir(str(0), 'human'),
-        state: () => this.overview(),
+        state: () => this.settingsState(),
         removeManagedDir: () => this.removeManagedDir(str(0), 'human'),
         addHarness: () => this.addHarness(obj(0), 'human'),
         removeHarness: () => this.removeHarness(str(0), 'human'),

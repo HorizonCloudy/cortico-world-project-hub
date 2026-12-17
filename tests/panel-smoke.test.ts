@@ -234,7 +234,7 @@ const config = {
 describe('面板渲染冒烟', () => {
   it('overview:空状态显示引导,并调用 state', async () => {
     const f = fakeCtx({
-      state: { enabled: false, managedDirs: [], projects: [], harnesses: [], pending: [], runs: [], config, backups: [], trash: [] },
+      state: { managedDirs: [], projects: [], harnesses: [], pending: [], stats: {} },
     });
     bundle.panels.overview.mount(f.ctx);
     await flush();
@@ -244,7 +244,7 @@ describe('面板渲染冒烟', () => {
 
   it('overview:有项目时渲染列表与新建表单', async () => {
     const f = fakeCtx({
-      state: { enabled: true, managedDirs: ['C:/work'], projects: [summary], harnesses: [], pending: [], runs: [], config, backups: [], trash: [] },
+      state: { managedDirs: ['C:/work'], projects: [summary], harnesses: [], pending: [], stats: {} },
     });
     bundle.panels.overview.mount(f.ctx);
     await flush();
@@ -286,12 +286,9 @@ describe('面板渲染冒烟', () => {
   it('settings:渲染目录、白名单、安全参数与数据区', async () => {
     const f = fakeCtx({
       state: {
-        enabled: true,
         managedDirs: ['C:/work'],
         projects: [summary],
         harnesses: [],
-        pending: [],
-        runs: [],
         config,
         backups: [{ id: 'b_1', projectId: project.id, originalPath: 'C:/work/a.md', backupPath: 'x', ts: NOW }],
         trash: [{ id: 't_1', projectId: project.id, originalPath: 'C:/work/b.md', trashedPath: 'y', ts: NOW, reason: 'doc-delete' }],
