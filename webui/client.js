@@ -423,8 +423,9 @@ function makeText(zh) {
   return t;
 }
 
-const BOOL_KEYS = ['docWatchEnabled', 'allowOverwrite', 'allowSoftDelete', 'harnessRequireApproval'];
-const NUMBER_KEYS = ['docWatchIntervalSec', 'maxFileBytes', 'maxWritesPerMinute', 'harnessTimeoutMs', 'harnessMaxOutputBytes', 'auditRetentionDays'];
+/** 键清单不手写:按配置值的类型现推(新增旋钮只改 config.ts)。 */
+const boolKeys = (config) => Object.keys(config || {}).filter((key) => typeof config[key] === 'boolean');
+const numberKeys = (config) => Object.keys(config || {}).filter((key) => typeof config[key] === 'number');
 const WARN_KEYS = new Set(['allowOverwrite', 'allowSoftDelete', 'harnessRequireApproval']);
 const RESTART_KEYS = new Set(['docWatchIntervalSec']);
 
@@ -2535,8 +2536,8 @@ function mountSettings(ctx) {
 
   function buildDraft(config) {
     const next = {};
-    for (const key of BOOL_KEYS) next[key] = !!(config && config[key]);
-    for (const key of NUMBER_KEYS) next[key] = Number(config && config[key] !== undefined ? config[key] : 0) || 0;
+    for (const key of boolKeys(config)) next[key] = !!(config && config[key]);
+    for (const key of numberKeys(config)) next[key] = Number(config && config[key] !== undefined ? config[key] : 0) || 0;
     return next;
   }
 
@@ -2804,7 +2805,7 @@ function mountSettings(ctx) {
     label.append(h(ui, 'span', null, t.configLabels[key]));
     txt.append(label, h(ui, 'div', 'ph-configrow__hint', t.configHints[key]));
     row.append(txt);
-    if (BOOL_KEYS.includes(key)) {
+    if (typeof draft[key] === 'boolean') {
       row.append(switchControl(key));
     } else {
       const wrap = h(ui, 'div', 'ph-numcontrol');
@@ -2818,8 +2819,8 @@ function mountSettings(ctx) {
 
   async function saveSafety() {
     const values = {};
-    for (const key of BOOL_KEYS) values[`worlds.project-hub.${key}`] = !!draft[key];
-    for (const key of NUMBER_KEYS) values[`worlds.project-hub.${key}`] = Number(draft[key]) || 0;
+    for (const key of boolKeys(draft)) values[`worlds.project-hub.${key}`] = !!draft[key];
+    for (const key of numberKeys(draft)) values[`worlds.project-hub.${key}`] = Number(draft[key]) || 0;
     try {
       await ctx.setConfig('world:project-hub', values);
       toast(ctx, t.saved, 'plain');

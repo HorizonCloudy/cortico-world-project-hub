@@ -11,7 +11,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { WorldHost } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
-import { PROJECT_HUB_DEFAULTS, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
+import { PROJECT_HUB_CONFIG_GROUP, PROJECT_HUB_DEFAULTS, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
 import { DocMonitor, type DocChange, type TrackedDoc } from './docs.ts';
 import { HarnessRunner, type HarnessEntry, type HarnessRun } from './harness.ts';
 import {
@@ -110,7 +110,8 @@ export interface OverviewState {
   harnesses: HarnessEntry[];
   pending: HarnessRun[];
   runs: HarnessRun[];
-  config: Partial<ProjectHubConfigSection>;
+  /** 配置面(从 schema 派生,键随 config.ts 自动增减)。 */
+  config: Record<string, unknown>;
   /** 聚合遥测:只有计数,没有正文、路径或参数。 */
   stats: Record<string, number>;
   backups: BackupEntry[];
@@ -1274,18 +1275,7 @@ export class ProjectHubService {
       harnesses: this.listHarnesses(),
       pending: this.pendingRuns(),
       runs: this.runs.recent(10),
-      config: {
-        docWatchEnabled: cfg.docWatchEnabled,
-        docWatchIntervalSec: cfg.docWatchIntervalSec,
-        maxFileBytes: cfg.maxFileBytes,
-        maxWritesPerMinute: cfg.maxWritesPerMinute,
-        allowOverwrite: cfg.allowOverwrite,
-        allowSoftDelete: cfg.allowSoftDelete,
-        harnessRequireApproval: cfg.harnessRequireApproval,
-        harnessTimeoutMs: cfg.harnessTimeoutMs,
-        harnessMaxOutputBytes: cfg.harnessMaxOutputBytes,
-        auditRetentionDays: cfg.auditRetentionDays,
-      },
+      config: this.scalarConfig(),
       stats: await this.stats(),
       backups: await this.store.listBackups(),
       trash: await this.store.listTrash(),
@@ -1294,6 +1284,17 @@ export class ProjectHubService {
 
   async activity(projectId: string | undefined, limit: number): Promise<unknown[]> {
     return this.store.readAudit(Math.min(Math.max(limit, 1), 200), projectId);
+  }
+
+  /** 配置面从 schema 派生:新增一个旋钮只改 config.ts,这里自动带上。 */
+  private scalarConfig(): Record<string, unknown> {
+    const cfg = this.cfg() as unknown as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const full of Object.keys(PROJECT_HUB_CONFIG_GROUP.schema.properties)) {
+      const key = full.replace(/^worlds\.project-hub\./, '');
+      out[key] = cfg[key];
+    }
+    return out;
   }
 
   /**
