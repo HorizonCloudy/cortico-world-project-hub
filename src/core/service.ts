@@ -601,7 +601,7 @@ export class ProjectHubService {
       kind === 'lesson'
         ? `### ${this.now()}${title ? ` · ${title}` : ''}\n\n${text}\n`
         : `- ${stamp}${title ? ` · ${title}` : ''}:${text}`;
-    const heading = kind === 'lesson' ? '## 经验总结' : kind === 'trait' ? '## 进化属性' : '## Skill 编写';
+    const heading = kind === 'lesson' ? '## L1 · 经验(可演进)' : kind === 'trait' ? '## L2 · 进化属性(画布)' : '## Skill 编写';
     return this.appendDoc(project, 'EVOLUTION.md', evolutionMd(project), (current) => insertUnderSection(current, heading, entry));
   }
 

@@ -176,7 +176,7 @@ describe('AI 工具面', () => {
     await call('proj_evolve', { projectId: project.id, kind: 'lesson', title: '教训一', text: '先写测试再改。' });
     const evolution = await readFile(join(root, 'EVOLUTION.md'), 'utf8');
     expect(evolution).toContain('教训一');
-    expect(evolution.indexOf('先写测试再改。')).toBeLessThan(evolution.indexOf('## 进化属性'));
+    expect(evolution.indexOf('先写测试再改。')).toBeLessThan(evolution.indexOf('## L2'));
   });
 
   it('autoSyncDocs:任务变更后自动刷新 TODO/HANDOFF,THINKING 保持人设日记,关掉即停', async () => {
