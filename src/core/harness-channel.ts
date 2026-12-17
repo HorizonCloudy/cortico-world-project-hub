@@ -13,22 +13,17 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
 import type { HarnessEntryConfig } from '../config.ts';
-import type { HarnessChannelKind, HarnessLedger, HarnessRun } from './harness-ledger.ts';
+import type { HarnessLedger, HarnessRun } from './harness-ledger.ts';
 
 const TAIL = 4000;
 const PLACEHOLDER = /\{(promptFile|projectRoot|runId)\}/g;
 
-/** 一条执行通道。execute 返回时终态已(尝试)写回账本。 */
+/** 一条执行通道:两条通道真正共享的只有这两个接缝。 */
 export interface HarnessChannel {
-  readonly kind: HarnessChannelKind;
-  /** 通道在当前部署里是否可用。 */
-  available(): boolean;
   /** 执行一条已进入 running 的运行;entry 只有 cli 通道需要。 */
   execute(run: HarnessRun, entry?: HarnessEntryConfig): Promise<void>;
   /** 请求取消;返回 true 表示有执行者会在收尾时写终态,false 表示需要调用方直接判终态。 */
   cancel(run: HarnessRun): Promise<boolean>;
-  /** 宿主停止:终止所有在跑的东西,不写账本(账本由调用方收尾)。 */
-  dispose(): void;
 }
 
 /** 校验白名单条目的参数模板,在排队之前就失败。 */
@@ -54,17 +49,12 @@ export interface CliChannelDeps {
 }
 
 export class CliChannel implements HarnessChannel {
-  readonly kind = 'cli' as const;
   private readonly deps: CliChannelDeps;
   private readonly children = new Map<string, ChildProcess>();
   private readonly closing = new Map<string, Promise<void>>();
 
   constructor(deps: CliChannelDeps) {
     this.deps = deps;
-  }
-
-  available(): boolean {
-    return true;
   }
 
   async execute(run: HarnessRun, entry?: HarnessEntryConfig): Promise<void> {
@@ -78,6 +68,8 @@ export class CliChannel implements HarnessChannel {
       await ledger.finish(run, { status: 'failed', error: '没有可用的工作目录' });
       return;
     }
+    // 已被取消/判终的运行不再占租约、不写 prompt 文件。
+    if (run.status !== 'running' || run.cancelRequested) return;
     const timeout = entry.timeoutMs > 0 ? entry.timeoutMs : this.deps.timeoutMs();
     // 租约 = 超时 + 宽限;即使取消逻辑失灵,到期也会被 sweep 强制终止。
     await ledger.lease(run, new Date(Date.now() + timeout + 60000).toISOString());
@@ -117,13 +109,17 @@ export class CliChannel implements HarnessChannel {
       return;
     }
     this.children.set(run.id, child);
+    // 结果先在局部变量里攒齐,到 finish() 一次性写入;终态判定之后不再改共享记录。
+    let exitCode: number | null = null;
+    let timedOut = false;
+    let spawnError: string | undefined;
     child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'out'));
     child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'err'));
     child.on('error', (error) => {
-      run.error = `子进程错误:${error.message}`;
+      spawnError = `子进程错误:${error.message}`;
     });
     const timer = setTimeout(() => {
-      run.timedOut = true;
+      timedOut = true;
       this.kill(child);
     }, timeout);
     const closed = new Promise<void>((resolve) => {
@@ -131,7 +127,7 @@ export class CliChannel implements HarnessChannel {
         clearTimeout(timer);
         this.children.delete(run.id);
         this.closing.delete(run.id);
-        run.exitCode = code;
+        exitCode = code;
         resolve();
       });
     });
@@ -157,7 +153,7 @@ export class CliChannel implements HarnessChannel {
         `# harness ${entry.id} (${entry.command})`,
         `# cwd ${cwd}`,
         `# started ${run.startedAt}`,
-        `# exit ${run.exitCode ?? 'null'}${run.timedOut ? ' (timeout)' : ''}${run.cancelRequested ? ' (cancelled)' : ''}`,
+        `# exit ${exitCode ?? 'null'}${timedOut ? ' (timeout)' : ''}${run.cancelRequested ? ' (cancelled)' : ''}`,
         '',
       ].join('\n');
       await fs.writeFile(file, `${header}${combined}\n`, 'utf8');
@@ -167,19 +163,19 @@ export class CliChannel implements HarnessChannel {
     }
     const status = run.cancelRequested
       ? 'cancelled'
-      : run.timedOut
+      : timedOut
         ? 'failed'
-        : run.exitCode === 0
+        : exitCode === 0
           ? 'succeeded'
           : 'failed';
-    const reason = run.timedOut
+    const reason = timedOut
       ? `超时(${timeout}ms)已终止`
       : run.cancelRequested
         ? '已取消'
-        : run.exitCode === 0
+        : exitCode === 0
           ? undefined
-          : `退出码 ${run.exitCode ?? 'null'}${run.error ? `:${run.error}` : ''}`;
-    await ledger.finish(run, { status, exitCode: run.exitCode ?? undefined, error: reason, outputTail, outputFile });
+          : `退出码 ${exitCode ?? 'null'}${spawnError ? `:${spawnError}` : ''}`;
+    await ledger.finish(run, { status, exitCode: exitCode ?? undefined, error: reason, outputTail, outputFile, timedOut });
   }
 
   async cancel(run: HarnessRun): Promise<boolean> {
@@ -270,8 +266,12 @@ export interface CognitionChannelDeps {
   host: () => CognitionHost | undefined;
 }
 
+/**
+ * 认知通道:进程内的 host.cognition 调用。
+ * 没有子进程可回收,所以不设租约(租约是给可能脱离逻辑继续跑的进程树的兜底);
+ * 挂起的调用在宿主停止时由账本统一标 interrupted。
+ */
 export class CognitionChannel implements HarnessChannel {
-  readonly kind = 'cognition' as const;
   private readonly deps: CognitionChannelDeps;
 
   constructor(deps: CognitionChannelDeps) {
@@ -304,6 +304,4 @@ export class CognitionChannel implements HarnessChannel {
   async cancel(): Promise<boolean> {
     return false;
   }
-
-  dispose(): void {}
 }

@@ -112,8 +112,6 @@ export interface OverviewPanelState {
   projects: ProjectSummary[];
   harnesses: HarnessEntry[];
   pending: HarnessRun[];
-  /** 聚合遥测:只有计数,没有正文、路径或参数。 */
-  stats: Record<string, number>;
 }
 
 export interface SettingsPanelState {
@@ -219,7 +217,6 @@ export class ProjectHubService {
     await this.store.reconcileAudit();
     await this.preimages.reconcile();
     await this.preimages.prune(this.cfg().auditRetentionDays);
-    await this.runs.load();
     const interrupted = await this.runs.resumeInterrupted();
     // 租约清理不再藏在状态查询里,由这个定时器驱动(unmount 时随 shutdown 停止)。
     this.runs.startLeaseSweep();
@@ -1212,22 +1209,6 @@ export class ProjectHubService {
     return result;
   }
 
-  /** 聚合遥测:只有数字与计数,不含正文、路径或参数。 */
-  private async stats(): Promise<Record<string, number>> {
-    const projects = await this.store.list();
-    const cards = await this.experience.list();
-    const undo = await this.preimages.list();
-    return {
-      projects: projects.length,
-      todos: projects.reduce((n, p) => n + p.counts.todos, 0),
-      openTodos: projects.reduce((n, p) => n + p.counts.todosOpen, 0),
-      proposals: projects.reduce((n, p) => n + p.counts.proposals, 0),
-      experienceCards: cards.length,
-      enabledCards: cards.filter((c) => c.enabled).length,
-      undoEntries: undo.filter((r) => r.status === 'committed').length,
-    };
-  }
-
   private async resolveHarnessCwd(projectRoot: string | undefined): Promise<string> {
     const sandbox = this.sandbox();
     if (projectRoot) return sandbox.resolveProjectRoot(projectRoot);
@@ -1292,7 +1273,6 @@ export class ProjectHubService {
       projects: await this.store.list(),
       harnesses: this.listHarnesses(),
       pending: this.pendingRuns(),
-      stats: await this.stats(),
     };
   }
 
@@ -1348,6 +1328,13 @@ export class ProjectHubService {
       if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`参数 ${i} 必须是对象`);
       return v as Record<string, unknown>;
     };
+    /** 审批修订号:缺省表示不做栅栏(兼容旧面板);给了就必须是有限数字,不静默丢弃。 */
+    const rev = (i: number): number | undefined => {
+      const v = args[i];
+      if (v === undefined) return undefined;
+      if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`参数 ${i} 必须是修订号`);
+      return v;
+    };
     type Route = () => unknown;
     // 多个面板共用的入口只写一次;别名仍由 PANEL_ALIASES 归一。
     const meta: Record<string, Route> = {
@@ -1369,7 +1356,7 @@ export class ProjectHubService {
         get: () => this.getProject(str(0)),
         create: () => this.createProject(obj(0) as { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, 'human'),
         join: () => this.joinProject(obj(0) as { name: unknown; summary?: unknown; rootDir: unknown; tags?: unknown }, 'human'),
-        approve: () => this.approveHarness(str(0), 'human', typeof args[1] === 'number' ? args[1] : undefined),
+        approve: () => this.approveHarness(str(0), 'human', rev(1)),
         deny: () => this.denyHarness(str(0), 'human'),
         activity: () => this.activity(typeof args[0] === 'string' ? str(0) : undefined, typeof args[1] === 'number' ? args[1] : 20),
       },
@@ -1396,7 +1383,7 @@ export class ProjectHubService {
       },
       delegate: {
         state: () => this.delegateState(),
-        approve: () => this.approveHarness(str(0), 'human', typeof args[1] === 'number' ? args[1] : undefined),
+        approve: () => this.approveHarness(str(0), 'human', rev(1)),
         deny: () => this.denyHarness(str(0), 'human'),
         cancel: () => this.cancelHarness(str(0)),
         output: () => this.readHarnessOutput(str(0)),

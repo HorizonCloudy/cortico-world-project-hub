@@ -234,7 +234,7 @@ const config = {
 describe('面板渲染冒烟', () => {
   it('overview:空状态显示引导,并调用 state', async () => {
     const f = fakeCtx({
-      state: { managedDirs: [], projects: [], harnesses: [], pending: [], stats: {} },
+      state: { managedDirs: [], projects: [], harnesses: [], pending: [] },
     });
     bundle.panels.overview.mount(f.ctx);
     await flush();
@@ -244,7 +244,7 @@ describe('面板渲染冒烟', () => {
 
   it('overview:有项目时渲染列表与新建表单', async () => {
     const f = fakeCtx({
-      state: { managedDirs: ['C:/work'], projects: [summary], harnesses: [], pending: [], stats: {} },
+      state: { managedDirs: ['C:/work'], projects: [summary], harnesses: [], pending: [] },
     });
     bundle.panels.overview.mount(f.ctx);
     await flush();

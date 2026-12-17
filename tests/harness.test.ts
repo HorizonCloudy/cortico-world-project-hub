@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HarnessRunner, type HarnessDeps, type HarnessEntry, type HarnessRun } from '../src/core/harness.ts';
@@ -10,7 +10,8 @@ beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'hub-harness-'));
 });
 afterEach(async () => {
-  await rm(scratch, { recursive: true, force: true });
+  // 后台落盘可能还排在队列里;Windows 上删目录会撞 ENOTEMPTY,重试几次即可。
+  await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 const ENTRIES: HarnessEntry[] = [
@@ -265,5 +266,55 @@ describe('HarnessRunner · 账本与通道', () => {
     expect(final.status).toBe('cancelled');
     expect(final.outputTail).toBeUndefined();
     expect(final.rev).toBe(3); // 终态只迁移一次,晚到的结果不再 bump
+  });
+});
+
+describe('HarnessRunner · 失败路径', () => {
+  it('runs.json 读坏时先留现场再置空,不覆盖历史', async () => {
+    const runsFile = join(scratch, 'runs.json');
+    await writeFile(runsFile, '{ not json');
+    const runner = new HarnessRunner(makeDeps({ runsFile }));
+    await runner.load();
+
+    expect(runner.recent()).toEqual([]);
+    const corrupt = (await readdir(scratch)).filter((f) => f.startsWith('runs.json.corrupt-'));
+    expect(corrupt).toHaveLength(1);
+    expect(await readFile(join(scratch, corrupt[0]!), 'utf8')).toBe('{ not json');
+  });
+
+  it('宿主停止后,晚到的子进程 close 不改写 interrupted 终态', async () => {
+    const runner = new HarnessRunner(makeDeps({ requireApproval: () => false }));
+    const run = await runner.request({ harnessId: 'sleep', prompt: 'x', requestedBy: 'ai' });
+    expect(run.status).toBe('running');
+
+    await runner.shutdown();
+    expect((runner.status(run.id) as HarnessRun).status).toBe('interrupted');
+    await new Promise((r) => setTimeout(r, 800)); // 等进程树被收掉、close 回调跑完
+    const after = runner.status(run.id) as HarnessRun;
+    expect(after.status).toBe('interrupted');
+    expect(after.rev).toBe(3); // create=1, begin=2, interrupt=3;close 晚到不再 bump
+    expect(after.error).toContain('宿主停止');
+  });
+
+  it('命令起不来时运行落到 failed,不留 running', async () => {
+    const ghost: HarnessEntry = { ...ENTRIES[0]!, id: 'ghost', command: 'definitely-not-a-real-binary-xyz' };
+    const runner = new HarnessRunner(makeDeps({ entries: () => [ghost], requireApproval: () => false }));
+    const run = await runner.request({ harnessId: 'ghost', prompt: 'x', requestedBy: 'ai' });
+    const done = await waitFor(() => runner.status(run.id) as HarnessRun, isTerminal);
+    expect(done.status).toBe('failed');
+    expect(done.error).toBeTruthy();
+  });
+
+  it('recent(0) 返回空数组,而不是全部记录', async () => {
+    const runner = new HarnessRunner(makeDeps({ requireApproval: () => false }));
+    await runner.request({ harnessId: 'echo', prompt: 'x', requestedBy: 'ai' });
+    expect(runner.recent(0)).toEqual([]);
+  });
+
+  it('终态运行不能再被审批', async () => {
+    const runner = new HarnessRunner(makeDeps());
+    const run = await runner.request({ harnessId: 'echo', prompt: 'x', requestedBy: 'ai' });
+    await runner.deny(run.id, 'human');
+    await expect(runner.approve(run.id, 'human')).rejects.toThrow(/待审批/);
   });
 });

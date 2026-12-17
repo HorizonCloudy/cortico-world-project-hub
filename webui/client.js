@@ -2295,7 +2295,7 @@ function mountDelegate(ctx) {
   async function decideRun(run, ok) {
     const agreed = await confirmDecide(run, ok);
     if (!agreed) return;
-    const res = await call(ctx, t, ok ? 'approve' : 'deny', [run.id]);
+    const res = await call(ctx, t, ok ? 'approve' : 'deny', ok ? [run.id, run.rev] : [run.id]);
     if (res === undefined) return;
     toast(ctx, ok ? t.approveRun : t.denyRun, 'plain');
     await load();

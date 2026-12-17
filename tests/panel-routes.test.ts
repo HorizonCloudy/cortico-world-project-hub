@@ -91,4 +91,26 @@ describe('面板快捷路由', () => {
     const purged = (await svc.panelInvoke('settings', 'purgeTrash', [])) as { purged: number };
     expect(purged.purged).toBeGreaterThanOrEqual(1);
   });
+
+  it('审批必须带有效修订号:过期或类型不对都拒绝', async () => {
+    ctx.cfg.harnesses = [
+      {
+        id: 'echo',
+        label: 'Echo',
+        command: process.execPath,
+        args: ['-e', 'process.exit(0)'],
+        cwd: 'project',
+        timeoutMs: 0,
+        maxOutputBytes: 0,
+        envAllow: [],
+        stdinPrompt: false,
+      },
+    ];
+    const run = await svc.requestHarness({ harnessId: 'echo', prompt: 'x' }, 'human');
+    expect(run.status).toBe('pending-approval');
+    await expect(svc.panelInvoke('delegate', 'approve', [run.id, run.rev + 1])).rejects.toThrow(/STALE_APPROVAL/);
+    await expect(svc.panelInvoke('delegate', 'approve', [run.id, String(run.rev)])).rejects.toThrow(/修订号/);
+    const denied = (await svc.panelInvoke('delegate', 'deny', [run.id])) as { status: string };
+    expect(denied.status).toBe('cancelled');
+  });
 });

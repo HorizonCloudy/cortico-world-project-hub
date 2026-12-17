@@ -13,7 +13,7 @@ import { newId } from './model.ts';
 import { HarnessLedger, type HarnessChannelKind, type HarnessRun } from './harness-ledger.ts';
 import { CliChannel, CognitionChannel, validateEntryTemplate, type HarnessChannel } from './harness-channel.ts';
 
-export type { HarnessChannelKind, HarnessOutcome, HarnessRun, HarnessStatus, TerminalStatus } from './harness-ledger.ts';
+export type { HarnessRun } from './harness-ledger.ts';
 
 /** 清单条目的形状由配置层拥有(config.ts);这里用同义名,避免两份声明漂移。 */
 export type HarnessEntry = HarnessEntryConfig;
@@ -86,7 +86,7 @@ export class HarnessRunner {
     this.leaseSweeper.unref?.();
   }
 
-  stopLeaseSweep(): void {
+  private stopLeaseSweep(): void {
     if (this.leaseSweeper) clearInterval(this.leaseSweeper);
     this.leaseSweeper = undefined;
   }
@@ -97,7 +97,11 @@ export class HarnessRunner {
       run.cancelRequested = true;
       // 先同步进入终态,再杀进程:close 回调晚到时会被终态守卫拒绝。
       const finishing = this.ledger.finish(run, { status: 'failed', error: '租约到期,已强制终止' });
-      await this.channel(run.channel).cancel(run);
+      try {
+        await this.channel(run.channel).cancel(run);
+      } catch {
+        // 取消失败也要把终态落完。
+      }
       await finishing;
     }
   }
@@ -127,9 +131,10 @@ export class HarnessRunner {
       if (!this.cognition.available()) throw new Error('当前部署没有 host.cognition 通道;请改用外部 CLI Harness');
       return this.requestCognition(prompt, input);
     }
-    const entry = this.deps.entries().find((e) => e.id === input.harnessId);
+    const entries = this.deps.entries();
+    const entry = entries.find((e) => e.id === input.harnessId);
     if (!entry) {
-      const ids = this.deps.entries().map((e) => e.id);
+      const ids = entries.map((e) => e.id);
       throw new Error(`Harness 不在白名单:${input.harnessId}。可用:${ids.length ? ids.join(', ') : '(空,需人类在面板配置)'}`);
     }
     validateEntryTemplate(entry);

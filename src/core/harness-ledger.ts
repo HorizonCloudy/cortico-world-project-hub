@@ -48,8 +48,6 @@ export interface HarnessRun {
   timedOut?: boolean;
   /** 状态修订号:每次状态变化 +1;审批必须带期望值,过期即拒(STALE_APPROVAL)。 */
   rev: number;
-  /** 第几次执行尝试。 */
-  attempt?: number;
   /** 租约到期时间;过期由 sweep 强制终止,防止「忘了取消」的长跑。 */
   leaseUntil?: string;
 }
@@ -61,6 +59,7 @@ export interface HarnessOutcome {
   error?: string;
   outputTail?: string;
   outputFile?: string;
+  timedOut?: boolean;
 }
 
 export interface HarnessLedgerOptions {
@@ -91,6 +90,8 @@ export class HarnessLedger {
   private readonly opts: HarnessLedgerOptions;
   private runs: HarnessRun[] = [];
   private loaded = false;
+  /** 落盘队列:全量快照 + 并发写会让旧快照覆盖新快照,所以写必须串行。 */
+  private saving: Promise<void> = Promise.resolve();
 
   constructor(opts: HarnessLedgerOptions) {
     this.opts = opts;
@@ -102,7 +103,11 @@ export class HarnessLedger {
       this.runs = Array.isArray(raw)
         ? raw.filter(isRun).map((run) => ({ ...run, rev: Number.isFinite(run.rev) ? run.rev : 0 }))
         : [];
-    } catch {
+    } catch (error) {
+      // 首次运行(ENOENT)直接空账本;读坏或读不了时先留现场,免得下一次 save 把历史覆盖掉。
+      if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+        await fs.rename(this.opts.runsFile, `${this.opts.runsFile}.corrupt-${Date.now()}`).catch(() => {});
+      }
       this.runs = [];
     }
     this.loaded = true;
@@ -112,8 +117,10 @@ export class HarnessLedger {
     if (!this.loaded) await this.load();
   }
 
-  private async save(): Promise<void> {
-    await writeJsonAtomic(this.opts.runsFile, this.runs.slice(-MAX_RUNS));
+  private save(): Promise<void> {
+    const snapshot = this.runs.slice(-MAX_RUNS);
+    this.saving = this.saving.catch(() => {}).then(() => writeJsonAtomic(this.opts.runsFile, snapshot));
+    return this.saving;
   }
 
   /** 状态修订号 +1;审批栅栏靠它判断「这条审批是不是已经过期」。 */
@@ -141,6 +148,7 @@ export class HarnessLedger {
   }
 
   recent(limit = 20): HarnessRun[] {
+    if (limit <= 0) return [];
     return this.runs.slice(-limit).reverse().map((r) => ({ ...r }));
   }
 
@@ -163,13 +171,18 @@ export class HarnessLedger {
     this.emit(run);
   }
 
-  /** 进入 running:记开始时间与尝试次数,推进修订号。 */
+  /** 进入 running:记开始时间,推进修订号。落盘失败时把运行判成 failed,不留僵尸 running。 */
   async begin(run: HarnessRun): Promise<void> {
+    if (isTerminalStatus(run.status)) throw new Error(`终态运行不能重新开始:${run.id}`);
     run.status = 'running';
     run.startedAt = this.opts.now();
-    run.attempt = (run.attempt ?? 0) + 1;
     this.bump(run);
-    await this.save();
+    try {
+      await this.save();
+    } catch (error) {
+      await this.finish(run, { status: 'failed', error: `启动失败:${error instanceof Error ? error.message : String(error)}` });
+      throw error;
+    }
     this.emit(run);
   }
 
@@ -200,7 +213,8 @@ export class HarnessLedger {
    * 迁移与字段写入是同步完成的,返回 promise 只等落盘。
    */
   async finish(run: HarnessRun, outcome: HarnessOutcome): Promise<boolean> {
-    if (isTerminalStatus(run.status) && run.endedAt) return false;
+    // 终态一律不再改写;不依赖 endedAt 是否存在(旧记录、手改的文件可能没有它)。
+    if (isTerminalStatus(run.status)) return false;
     run.status = outcome.status;
     run.endedAt = this.opts.now();
     this.bump(run);
@@ -208,6 +222,7 @@ export class HarnessLedger {
     if (outcome.error) run.error = outcome.error;
     if (outcome.outputTail !== undefined) run.outputTail = outcome.outputTail;
     if (outcome.outputFile !== undefined) run.outputFile = outcome.outputFile;
+    if (outcome.timedOut !== undefined) run.timedOut = outcome.timedOut;
     await this.save().catch(() => {});
     this.emit(run);
     return true;
