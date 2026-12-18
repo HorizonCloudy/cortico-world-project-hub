@@ -239,7 +239,14 @@ export class CliChannel implements HarnessChannel {
       // Windows 上 child.kill() 只结束直接子进程;固定参数的 taskkill 连进程树一起收。
       try {
         const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        killer.on('error', () => {});
+        killer.on('error', () => {
+          // taskkill 不可用时退回直接结束子进程;进程树兜底交给租约 sweep。
+          try {
+            child.kill();
+          } catch {
+            // 已经退出。
+          }
+        });
       } catch {
         try {
           child.kill();

@@ -88,29 +88,7 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
   },
 
   // ---------------------------------------------------------------- 受控写
-  {
-    name: 'proj_create',
-    description: 'Create a new project folder under a managed directory and register it.',
-    tags: ['write'],
-    parameters: schema({
-      name: { type: 'string' },
-      summary: { type: 'string' },
-      parentDir: { type: 'string', description: 'Absolute path of a managed directory (or a directory inside one).' },
-      folder: { type: 'string', description: 'Folder name; defaults to a sanitized project name.' },
-      tags: { type: 'array', items: { type: 'string' } },
-    }, ['name', 'parentDir']),
-  },
-  {
-    name: 'proj_join',
-    description: 'Register an existing directory inside a managed root as a project.',
-    tags: ['write'],
-    parameters: schema({
-      name: { type: 'string' },
-      summary: { type: 'string' },
-      rootDir: { type: 'string', description: 'Absolute path inside a managed directory.' },
-      tags: { type: 'array', items: { type: 'string' } },
-    }, ['name', 'rootDir']),
-  },
+  // 新建/加入项目是使用者的授权动作,只由人类在面板完成,不给 AI 工具。
   {
     name: 'proj_update',
     description: 'Update project properties (name, summary, status, tags). Archiving is human-only.',
@@ -360,8 +338,6 @@ export const PROJ_TOOL_SUMMARIES: Readonly<Record<string, { zh: string; en: stri
   proj_activity: { zh: '查看最近的审计记录。', en: 'Reads the recent audit trail.' },
   proj_harness_list: { zh: '列出人类白名单里的 Harness。', en: 'Lists human-allowlisted harnesses.' },
   proj_harness_status: { zh: '查询一次委派的状态或最近运行。', en: 'Gets one delegation run or recent runs.' },
-  proj_create: { zh: '在纳管目录下新建项目文件夹并登记。', en: 'Creates and registers a project folder under a managed root.' },
-  proj_join: { zh: '把已有目录登记为项目。', en: 'Registers an existing directory as a project.' },
   proj_update: { zh: '修改项目属性(归档需人类)。', en: 'Updates project properties (archiving is human-only).' },
   proj_step_add: { zh: '给项目加一个执行步骤。', en: 'Adds an execution step.' },
   proj_step_update: { zh: '更新步骤的标题、状态或顺序。', en: 'Updates a step.' },

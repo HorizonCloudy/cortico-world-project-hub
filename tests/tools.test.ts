@@ -46,7 +46,7 @@ async function call(name: string, args: Record<string, unknown> = {}): Promise<s
 async function makeProject(name = '演示项目'): Promise<Project> {
   const dir = join(managed, name);
   await mkdir(dir, { recursive: true });
-  return JSON.parse(await call('proj_join', { name, rootDir: dir })) as Project;
+  return svc.joinProject({ name, rootDir: dir }, 'human');
 }
 
 describe('AI 工具面', () => {
@@ -58,9 +58,9 @@ describe('AI 工具面', () => {
   });
 
   it('新建项目文件夹并登记', async () => {
-    const project = JSON.parse(await call('proj_create', { name: '新项目', parentDir: managed, folder: 'new-proj' })) as Project;
+    const project = await svc.createProject({ name: '新项目', parentDir: managed, folder: 'new-proj' }, 'human');
     expect(project.rootDir.toLowerCase()).toContain('new-proj');
-    await expect(call('proj_join', { name: '重复', rootDir: join(managed, 'new-proj') })).rejects.toThrow(/已登记/);
+    await expect(svc.joinProject({ name: '重复', rootDir: join(managed, 'new-proj') }, 'human')).rejects.toThrow(/已登记/);
   });
 
   it('任务:新增→进行中→完成', async () => {
@@ -123,6 +123,9 @@ describe('AI 工具面', () => {
     const names = [...tools.keys()];
     expect(names.some((n) => /managed/i.test(n))).toBe(false);
     expect(names.some((n) => /approve/i.test(n))).toBe(false);
+    // 新建/加入项目是使用者的授权动作,只由人类在面板完成。
+    expect(names).not.toContain('proj_create');
+    expect(names).not.toContain('proj_join');
   });
 
   it('纳管目录只能由人类经面板添加', async () => {
@@ -157,7 +160,7 @@ describe('AI 工具面', () => {
   });
 
   it('创建项目自动生成脚手架,同步保留手写区,思考与联想可追加', async () => {
-    const project = JSON.parse(await call('proj_create', { name: '脚手架项目', parentDir: managed, folder: 'scaffold-proj' })) as Project;
+    const project = await svc.createProject({ name: '脚手架项目', parentDir: managed, folder: 'scaffold-proj' }, 'human');
     const root = join(managed, 'scaffold-proj');
     for (const file of ['AGENTS.md', 'CLAUDE.md', 'TODO.md', 'HANDOFF.md', 'THINKING.md', 'COOPANION.md', 'EVOLUTION.md']) {
       expect(existsSync(join(root, file)), file).toBe(true);
@@ -180,7 +183,7 @@ describe('AI 工具面', () => {
   });
 
   it('autoSyncDocs:任务变更后自动刷新 TODO/HANDOFF,THINKING 保持人设日记,关掉即停', async () => {
-    const project = JSON.parse(await call('proj_create', { name: '自动同步', parentDir: managed, folder: 'autosync' })) as Project;
+    const project = await svc.createProject({ name: '自动同步', parentDir: managed, folder: 'autosync' }, 'human');
     const thinkingPath = join(managed, 'autosync', 'THINKING.md');
     const thinkingBefore = await readFile(thinkingPath, 'utf8');
     await call('proj_todo_add', { projectId: project.id, title: '自动任务' });
@@ -215,7 +218,7 @@ describe('AI 工具面', () => {
     ctx.cfg.managedDirs = [scratch];
     const deployment = join(scratch, 'deployment');
     await mkdir(deployment, { recursive: true });
-    const project = JSON.parse(await call('proj_join', { name: '部署目录', rootDir: deployment })) as Project;
+    const project = await svc.joinProject({ name: '部署目录', rootDir: deployment }, 'human');
     const internal = join(deployment, 'data', 'project-hub', 'audit.jsonl');
     await mkdir(join(deployment, 'data', 'project-hub'), { recursive: true });
     await writeFile(internal, 'x');

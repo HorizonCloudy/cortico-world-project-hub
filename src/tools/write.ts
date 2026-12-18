@@ -10,17 +10,6 @@ const WRITE_DECLS = PROJ_TOOL_DECLS.filter(
 
 export function writeTools(svc: ProjectHubService): ToolDef[] {
   return bindTools(WRITE_DECLS, {
-    proj_create: async (args) =>
-      json(
-        await svc.createProject(
-          { name: args.name, summary: args.summary, parentDir: reqStr(args, 'parentDir'), folder: args.folder, tags: args.tags },
-          'ai',
-        ),
-      ),
-
-    proj_join: async (args) =>
-      json(await svc.joinProject({ name: args.name, summary: args.summary, rootDir: reqStr(args, 'rootDir'), tags: args.tags }, 'ai')),
-
     proj_update: async (args) =>
       json(
         await svc.updateProject(

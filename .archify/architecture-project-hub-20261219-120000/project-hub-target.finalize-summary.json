@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "C:\\Users\\54301\\.zcode\\workspace\\66a7be0e-1cd8-4eee-b112-69f6eb58b5af\\cortico-world-project-hub\\.archify\\architecture-project-hub-20261219-120000\\candidate-target.json",
+    "sha256": "8359c0d27a430447296b3ad917d889836b49afb3aa40b4bc270c77ccd99ae42a",
+    "bytes": 6234
+  },
+  "artifact": {
+    "path": "C:\\Users\\54301\\.zcode\\workspace\\66a7be0e-1cd8-4eee-b112-69f6eb58b5af\\cortico-world-project-hub\\.archify\\architecture-project-hub-20261219-120000\\project-hub-target.html",
+    "sha256": "89e36421365c2c974cd1769bbdb602dd1cdde0c7d6a0c5356f689880bc06ade4",
+    "bytes": 980273
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "fail"
+  },
+  "failedStage": "browser-check",
+  "diagnostics": [
+    {
+      "code": "viewer/temp-cleanup-incomplete",
+      "severity": "error",
+      "message": "Browser cleanup could not safely finish; inspect the reported retained path.",
+      "subject": {
+        "artifact": "C:\\Users\\54301\\.zcode\\workspace\\66a7be0e-1cd8-4eee-b112-69f6eb58b5af\\cortico-world-project-hub\\.archify\\architecture-project-hub-20261219-120000\\project-hub-target.html"
+      },
+      "evidence": {
+        "reason": "Chrome did not exit; retained temporary profile \"C:\\Users\\54301\\AppData\\Local\\Temp\\archify-visual-check-profile-hoJ3hv\".",
+        "retainedDirectory": "C:\\Users\\54301\\AppData\\Local\\Temp\\archify-visual-check-profile-hoJ3hv"
+      },
+      "supportedFixes": [
+        "resolve the reported process or filesystem failure; verify directory ownership before manual cleanup"
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "C:\\Users\\54301\\.zcode\\workspace\\66a7be0e-1cd8-4eee-b112-69f6eb58b5af\\cortico-world-project-hub\\.archify\\architecture-project-hub-20261219-120000\\project-hub-target.finalize.json",
+    "summaryReceipt": "C:\\Users\\54301\\.zcode\\workspace\\66a7be0e-1cd8-4eee-b112-69f6eb58b5af\\cortico-world-project-hub\\.archify\\architecture-project-hub-20261219-120000\\project-hub-target.finalize-summary.json",
+    "browserCheckReceipt": "C:\\Users\\54301\\.zcode\\workspace\\66a7be0e-1cd8-4eee-b112-69f6eb58b5af\\cortico-world-project-hub\\.archify\\architecture-project-hub-20261219-120000\\project-hub-target.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-18T14:06:57.743Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 40042,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  }
+}

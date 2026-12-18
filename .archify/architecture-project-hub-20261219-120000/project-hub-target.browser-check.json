@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "browser-check",
+  "evidenceKind": "automated-browser",
+  "status": "fail",
+  "visualReview": "not-requested",
+  "provenance": "current",
+  "deliveryReceiptId": "494cfe22-2317-48d0-8e2e-3de5dfdb4d76",
+  "artifact": {
+    "path": "C:\\Users\\54301\\.zcode\\workspace\\66a7be0e-1cd8-4eee-b112-69f6eb58b5af\\cortico-world-project-hub\\.archify\\architecture-project-hub-20261219-120000\\project-hub-target.html",
+    "sha256": "89e36421365c2c974cd1769bbdb602dd1cdde0c7d6a0c5356f689880bc06ade4",
+    "bytes": 980273
+  },
+  "state": {
+    "detail": "read",
+    "motion": "still"
+  },
+  "chrome": {
+    "status": "available",
+    "executable": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+  },
+  "diagnostics": [
+    {
+      "code": "viewer/temp-cleanup-incomplete",
+      "severity": "error",
+      "message": "Browser cleanup could not safely finish; inspect the reported retained path.",
+      "subject": {
+        "artifact": "C:\\Users\\54301\\.zcode\\workspace\\66a7be0e-1cd8-4eee-b112-69f6eb58b5af\\cortico-world-project-hub\\.archify\\architecture-project-hub-20261219-120000\\project-hub-target.html"
+      },
+      "evidence": {
+        "reason": "Chrome did not exit; retained temporary profile \"C:\\Users\\54301\\AppData\\Local\\Temp\\archify-visual-check-profile-hoJ3hv\".",
+        "retainedDirectory": "C:\\Users\\54301\\AppData\\Local\\Temp\\archify-visual-check-profile-hoJ3hv"
+      },
+      "supportedFixes": [
+        "resolve the reported process or filesystem failure; verify directory ownership before manual cleanup"
+      ]
+    }
+  ],
+  "containment": {
+    "status": "fail",
+    "policy": "fit-or-reader-declared-readable-vertical-scroll",
+    "viewports": []
+  },
+  "themeStates": {
+    "status": "fail",
+    "viewports": []
+  },
+  "readability": {
+    "status": "fail",
+    "minimumProjectedNodeTextPx": 6,
+    "viewports": []
+  },
+  "viewerChrome": {
+    "status": "fail",
+    "viewports": []
+  },
+  "captures": {
+    "status": "not-requested",
+    "screenshots": [],
+    "contactSheet": null
+  },
+  "sidecars": {
+    "receipt": "project-hub-target.browser-check.json",
+    "files": []
+  },
+  "error": "Chrome did not exit; retained temporary profile \"C:\\Users\\54301\\AppData\\Local\\Temp\\archify-visual-check-profile-hoJ3hv\"."
+}

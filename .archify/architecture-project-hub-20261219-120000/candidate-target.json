@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "project-hub · 修改目标架构",
+    "subtitle": "计划:窄查询 / schema 派生配置 / Harness 账本与通道拆分(基准 f480eff)",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": ".archify/architecture-project-hub-20261219-120000/project-hub-target.html",
+    "repository": {
+      "url": "https://github.com/HorizonCloudy/cortico-world-project-hub.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "f480effb3f0d204b663278634f9b0cc75cb99294"
+    }
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "panel", "type": "frontend", "label": "WebUI 面板", "sublabel": "四块面板", "sources": [{ "path": "webui/client.js", "line": 1, "end_line": 9 }] },
+    { "id": "model", "type": "external", "label": "AI 模型", "sublabel": "工具调用" },
+    { "id": "host", "type": "external", "label": "Cortico 宿主", "sublabel": "WorldHost" },
+    { "id": "world", "type": "backend", "label": "ProjectHubWorld", "sublabel": "World 入口", "sources": [{ "path": "src/world.ts", "line": 55, "end_line": 60 }] },
+    { "id": "queries", "type": "backend", "label": "每面板窄查询", "sublabel": "overview / settings / delegate", "change": "added", "sources": [{ "path": "src/core/service.ts", "line": 147, "end_line": 152 }] },
+    { "id": "configsurface", "type": "backend", "label": "Schema 派生配置", "sublabel": "config.ts 单一来源", "change": "added", "sources": [{ "path": "src/config.ts", "line": 102, "end_line": 108 }] },
+    { "id": "service", "type": "backend", "label": "ProjectHubService", "sublabel": "治理规则 · 薄门面", "change": "modified", "sources": [{ "path": "src/core/service.ts", "line": 147, "end_line": 152 }] },
+    { "id": "space", "type": "backend", "label": "ProjectSpace", "sublabel": "项目空间 I/O", "sources": [{ "path": "src/core/project-space.ts", "line": 48, "end_line": 53 }] },
+    { "id": "sandbox", "type": "security", "label": "Sandbox", "sublabel": "路径围栏", "sources": [{ "path": "src/core/sandbox.ts", "line": 105, "end_line": 110 }] },
+    { "id": "store", "type": "database", "label": "ProjectStore", "sublabel": "锁 · 审计链", "sources": [{ "path": "src/core/store.ts", "line": 78, "end_line": 90 }] },
+    { "id": "knowledge", "type": "database", "label": "经验与评估", "sublabel": "经验卡 · 配对回放", "sources": [{ "path": "src/core/experience.ts", "line": 175, "end_line": 180 }, { "path": "src/core/evaluator.ts", "line": 128, "end_line": 133 }] },
+    { "id": "harness2", "type": "backend", "label": "Harness 账本 + 通道", "sublabel": "状态机/审批 · CLI/cognition", "change": "added", "sources": [{ "path": "src/core/harness.ts", "line": 49, "end_line": 54 }] },
+    { "id": "docs", "type": "backend", "label": "DocMonitor", "sublabel": "watch · 哈希", "sources": [{ "path": "src/core/docs.ts", "line": 44, "end_line": 49 }] },
+    { "id": "preimage", "type": "database", "label": "PreimageLog", "sublabel": "WAL · 撤销", "sources": [{ "path": "src/core/preimage.ts", "line": 34, "end_line": 42 }] },
+    { "id": "harnessproc", "type": "external", "label": "Harness / cognition", "sublabel": "白名单或宿主通道" },
+    { "id": "data", "type": "database", "label": "数据目录", "sublabel": "dataDir/project-hub", "sources": [{ "path": "src/core/store.ts", "line": 90 }] },
+    { "id": "managed", "type": "external", "label": "项目空间", "sublabel": "纳管目录与文档" }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "World 进程内(Node)", "wraps": ["world", "queries", "configsurface", "service", "space", "sandbox", "store", "knowledge", "harness2", "docs", "preimage"] },
+    { "kind": "security-group", "label": "路径围栏", "wraps": ["space", "sandbox"] }
+  ],
+  "connections": [
+    { "id": "panel-queries", "from": "panel", "to": "queries", "label": "invoke", "variant": "emphasis" },
+    { "id": "queries-service", "from": "queries", "to": "service", "label": "窄接口" },
+    { "id": "model-tools", "from": "model", "to": "service", "label": "工具", "variant": "emphasis" },
+    { "id": "host-lifecycle", "from": "host", "to": "world", "label": "装载/配置" },
+    { "id": "world-service", "from": "world", "to": "service", "label": "生命周期" },
+    { "id": "config-queries", "from": "configsurface", "to": "queries", "label": "配置值" },
+    { "id": "service-store", "from": "service", "to": "store", "label": "项目 · 审计" },
+    { "id": "service-space", "from": "service", "to": "space", "label": "文档" },
+    { "id": "space-fence", "from": "space", "to": "sandbox", "label": "解析" },
+    { "id": "sandbox-managed", "from": "sandbox", "to": "managed", "label": "读写" },
+    { "id": "service-knowledge", "from": "service", "to": "knowledge", "label": "证据闸" },
+    { "id": "service-harness", "from": "service", "to": "harness2", "label": "委派" },
+    { "id": "harness-external", "from": "harness2", "to": "harnessproc", "label": "spawn", "variant": "dashed" },
+    { "id": "docs-managed", "from": "docs", "to": "managed", "label": "监控", "variant": "dashed" },
+    { "id": "docs-service", "from": "docs", "to": "service", "label": "回调" },
+    { "id": "service-host", "from": "service", "to": "host", "label": "pushEvent", "variant": "dashed" },
+    { "id": "space-preimage", "from": "space", "to": "preimage", "label": "WAL" },
+    { "id": "store-data", "from": "store", "to": "data", "label": "项目 · 审计" },
+    { "id": "harness-data", "from": "harness2", "to": "data", "label": "运行" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "本次目标", "items": ["每面板窄查询代替一个宽聚合对象", "配置面从 schema 派生,新增旋钮只改 config.ts", "HarnessRunner 拆成运行账本与执行通道"] },
+    { "dot": "emerald", "title": "不变的边界", "items": ["人类专属:目录、白名单、审批、裁决、归档、永久删除", "所有项目空间 I/O 仍经 ProjectSpace"] },
+    { "dot": "rose", "title": "验收", "items": ["全量测试保持全绿", "check:extension 通过", "修改后再生成一张快照对比"] }
+  ]
+}
