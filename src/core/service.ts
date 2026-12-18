@@ -1177,6 +1177,10 @@ export class ProjectHubService {
     if (/[\r\n]/.test(command)) throw new Error('command 不能含换行');
     const args = Array.isArray(o.args) ? o.args.map((a, i) => cleanText(a, 1000, `args[${i}]`, { allowEmpty: true })) : [];
     if (args.length > 50) throw new Error('args 最多 50 项');
+    // 自我进化 World 绝对不用:即使人类想配,也在代码层拒绝。
+    if (/self-evolution/i.test(`${id} ${command} ${args.join(' ')}`)) {
+      throw new Error('自我进化 World(cortico-world-self-evolution)绝对不用,不能配置为 Harness');
+    }
     const clamp = (value: unknown, max: number): number => {
       const n = Number(value);
       return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), max) : 0;

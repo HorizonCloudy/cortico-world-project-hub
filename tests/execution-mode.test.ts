@@ -185,4 +185,23 @@ describe('审批与执行档位', () => {
     ctx.persist({ executionMode: 'self-review' });
     expect((await svc.delegateState()).executionMode).toBe('self-review');
   });
+
+  it('自我进化 World 不能配置为 Harness', async () => {
+    await expect(
+      svc.addHarness(
+        {
+          id: 'evo',
+          label: 'Evo',
+          command: 'node',
+          args: ['C:/x/cortico-world-self-evolution/index.js'],
+          cwd: 'project',
+          timeoutMs: 0,
+          maxOutputBytes: 0,
+          envAllow: [],
+          stdinPrompt: true,
+        },
+        'human',
+      ),
+    ).rejects.toThrow(/自我进化/);
+  });
 });
