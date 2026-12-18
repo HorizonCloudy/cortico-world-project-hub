@@ -17,6 +17,7 @@ import { ProjectHubService } from '../src/core/service.ts';
 import type { HarnessRun } from '../src/core/harness.ts';
 import type { Project } from '../src/core/model.ts';
 import type { HarnessReceipt } from '../src/core/store.ts';
+import { FakeHost } from './helpers/fake-host.ts';
 
 let scratch: string;
 let managed: string;
@@ -137,6 +138,33 @@ describe('审批与执行档位', () => {
     );
     expect(receipts.find((r) => r.result === 'started')?.action).toBe('self-review-run');
     expect(receipts.every((r) => r.proposalId === proposalId)).toBe(true);
+  });
+
+  it('待审运行的事件文本与 delegate.state 都披露命令与 cwd', async () => {
+    const host = new FakeHost();
+    await svc.mount(host);
+    const run = await svc.requestHarness({ harnessId: 'echo', prompt: 'x' }, 'ai');
+    expect(run.status).toBe('pending-approval');
+    expect(run.environment?.command).toBe(process.execPath);
+    expect(run.environment?.cwd?.toLowerCase()).toBe(managed.toLowerCase());
+
+    const approval = host.events.find((e) => e.type === 'project-hub.approval-needed');
+    expect(approval).toBeTruthy();
+    expect(approval!.text).toContain(process.execPath);
+    expect(approval!.text.toLowerCase()).toContain(managed.toLowerCase());
+    expect(approval!.text).toContain('超时');
+    expect(approval!.text).toContain('输出上限');
+
+    // 面板读到的运行条目带着同一份结构化披露。
+    const state = await svc.delegateState();
+    expect(state.pending[0]?.environment).toMatchObject({
+      command: process.execPath,
+      cwd: run.environment?.cwd,
+      envAllow: [],
+      timeoutMs: ctx.cfg.harnessTimeoutMs,
+      maxOutputBytes: ctx.cfg.harnessMaxOutputBytes,
+    });
+    await svc.denyHarness(run.id, 'human');
   });
 
   it('AI 不能把 executionMode 改成 self-review', async () => {

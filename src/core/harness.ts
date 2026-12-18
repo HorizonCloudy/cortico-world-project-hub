@@ -7,11 +7,21 @@
  *
  * 运行记录持久化到 runs.json;宿主重启时 in-flight 记录标为 interrupted,不留下假运行。
  */
+import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
 import type { HarnessEntryConfig } from '../config.ts';
 import { newId } from './model.ts';
-import { HarnessLedger, type HarnessChannelKind, type HarnessRun } from './harness-ledger.ts';
-import { CliChannel, CognitionChannel, validateEntryTemplate, type HarnessChannel } from './harness-channel.ts';
+import { HarnessLedger, type HarnessChannelKind, type HarnessEnvironment, type HarnessRun } from './harness-ledger.ts';
+import {
+  CliChannel,
+  CognitionChannel,
+  HARNESS_ENVIRONMENT_NOTE,
+  effectiveMaxOutputBytes,
+  effectiveTimeoutMs,
+  resolveHarnessArgs,
+  validateEntryTemplate,
+  type HarnessChannel,
+} from './harness-channel.ts';
 
 export type { HarnessRun } from './harness-ledger.ts';
 
@@ -144,8 +154,9 @@ export class HarnessRunner {
     validateEntryTemplate(entry);
     const cwd = await this.deps.resolveCwd(entry.cwd === 'project' ? input.projectRoot : undefined);
     const selfReview = input.selfReview === true;
+    const id = newId('h');
     const run: HarnessRun = {
-      id: newId('h'),
+      id,
       harnessId: entry.id,
       channel: 'cli',
       // 自我审核档位显式跳过人类审批门;其余沿用配置的审批门。
@@ -155,6 +166,8 @@ export class HarnessRunner {
       proposalId: input.proposalId,
       prompt,
       cwd,
+      // 排队待审或直接执行都在这里披露:实际命令、解析后的参数、cwd、环境变量白名单、超时与上限。
+      environment: this.describeEnvironment(entry, id, cwd),
       createdAt: this.deps.now(),
       requestedBy: input.requestedBy,
       rev: 1,
@@ -166,6 +179,25 @@ export class HarnessRunner {
       this.dispatch(run, entry);
     }
     return { ...run };
+  }
+
+  /**
+   * 派发前披露:用与执行相同的口径算出生效超时、输出上限和解析后的参数。
+   * 这里只算不跑:{promptFile} 只给出将来会用的路径,不提前写文件。
+   */
+  private describeEnvironment(entry: HarnessEntry, runId: string, cwd: string): HarnessEnvironment {
+    const timeoutMs = effectiveTimeoutMs(entry, this.deps.timeoutMs());
+    const maxOutputBytes = effectiveMaxOutputBytes(entry, this.deps.maxOutputBytes());
+    const promptFile = entry.args.some((a) => a.includes('{promptFile}')) ? path.join(this.deps.logDir, `${runId}-prompt.txt`) : '';
+    return {
+      command: entry.command,
+      args: resolveHarnessArgs(entry.args, { runId, projectRoot: cwd, promptFile }),
+      cwd,
+      envAllow: [...entry.envAllow],
+      timeoutMs,
+      maxOutputBytes,
+      note: HARNESS_ENVIRONMENT_NOTE,
+    };
   }
 
   /**

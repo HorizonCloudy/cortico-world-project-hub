@@ -1,3 +1,11 @@
+/**
+ * 自动反思的新语义:反思属于 Agent 自己,有想写的才写。
+ *
+ * - 不再按活动挑选项目,也不动任何项目的 THINKING.md;
+ * - 有内容时只追加到部署级 `<dataDir>/project-hub/THINKING.md`;
+ * - 回复 SKIP(去空白、大小写不敏感)不写任何文件;
+ * - autoThink 开关与最小间隔仍然生效(防刷屏)。
+ */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -20,17 +28,17 @@ afterEach(async () => {
   await rm(scratch, { recursive: true, force: true });
 });
 
-async function setup(withCognition = true) {
+async function setup(opts: { cognition?: boolean; reply?: string } = {}) {
   const ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: scratch });
   ctx.cfg.managedDirs = [managed];
   const svc = new ProjectHubService(ctx);
   const host = new FakeHost();
   const briefs: string[] = [];
-  if (withCognition) {
+  if (opts.cognition !== false) {
     host.cognition = {
       request: async (req) => {
         briefs.push(req.brief);
-        return { text: '我有点担心验收标准还不够清楚。' };
+        return { text: opts.reply ?? '我有点担心验收标准还不够清楚。' };
       },
     };
   }
@@ -39,32 +47,51 @@ async function setup(withCognition = true) {
   return { ctx, svc, host, briefs, project };
 }
 
-const thinking = () => readFile(join(managed, 'reflect', 'THINKING.md'), 'utf8');
+const projectThinking = () => readFile(join(managed, 'reflect', 'THINKING.md'), 'utf8');
+const globalThinking = (dataDir: string) => readFile(join(dataDir, 'project-hub', 'THINKING.md'), 'utf8');
+const globalThinkingMissing = async (dataDir: string) => {
+  await expect(readFile(join(dataDir, 'project-hub', 'THINKING.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+};
 
 describe('按人设自动反思', () => {
-  it('有 cognition 时写入人设反思,并给项目上下文', async () => {
-    const { svc, briefs } = await setup();
+  it('有想法时写进部署级 THINKING.md,项目 THINKING.md 不再变化', async () => {
+    const { svc, ctx, briefs } = await setup();
+    const before = await projectThinking();
     await svc.reflectOnTurn();
-    const text = await thinking();
+    // 项目文档不再被反思触碰。
+    expect(await projectThinking()).toBe(before);
+    const text = await globalThinking(ctx.dataDir);
     expect(text).toContain('我有点担心验收标准还不够清楚。');
-    expect(text).toContain('自动反思');
-    expect(briefs[0]).toContain('第一人称');
-    expect(briefs[0]).toContain('反思项目');
+    expect(text).toMatch(/## .+ · 反思\n\n我有点担心验收标准还不够清楚。\n\n/);
+    // brief 是「以人格回看」,不再带项目上下文。
+    expect(briefs[0]).toContain('刚结束一轮对话');
+    expect(briefs[0]).toContain('SKIP');
+    expect(briefs[0]).toContain('不要写项目状态盘点或定期感想');
+    expect(briefs[0]).not.toContain('反思项目');
+    await svc.unmount();
+  });
+
+  it('SKIP(去空白、大小写不敏感)不写任何文件', async () => {
+    const { svc, ctx, briefs } = await setup({ reply: '  SkIp \n' });
+    await svc.reflectOnTurn();
+    expect(briefs).toHaveLength(1);
+    await globalThinkingMissing(ctx.dataDir);
     await svc.unmount();
   });
 
   it('没有 cognition 通道时不写', async () => {
-    const { svc } = await setup(false);
+    const { svc, ctx } = await setup({ cognition: false });
     await svc.reflectOnTurn();
-    expect(await thinking()).not.toContain('自动反思');
+    await globalThinkingMissing(ctx.dataDir);
     await svc.unmount();
   });
 
   it('间隔内不重复写', async () => {
-    const { svc } = await setup();
+    const { svc, ctx } = await setup();
     await svc.reflectOnTurn();
     await svc.reflectOnTurn();
-    expect((await thinking()).split('自动反思').length - 1).toBe(1);
+    const text = await globalThinking(ctx.dataDir);
+    expect(text.split(' · 反思').length - 1).toBe(1);
     await svc.unmount();
   });
 
@@ -72,7 +99,7 @@ describe('按人设自动反思', () => {
     const { svc, ctx } = await setup();
     ctx.cfg.autoThink = false;
     await svc.reflectOnTurn();
-    expect(await thinking()).not.toContain('自动反思');
+    await globalThinkingMissing(ctx.dataDir);
     await svc.unmount();
   });
 });

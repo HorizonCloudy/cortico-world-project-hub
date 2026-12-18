@@ -23,6 +23,23 @@ export type HarnessChannelKind = 'cli' | 'cognition';
 /** 终态:一旦进入,任何晚到的结果都不能再改写。 */
 export type TerminalStatus = Extract<HarnessStatus, 'succeeded' | 'failed' | 'cancelled' | 'interrupted'>;
 
+/**
+ * 派发前披露的运行环境:实际命令、解析占位符后的参数、起始目录、
+ * 允许的环境变量名、超时与输出上限。
+ *
+ * cwd 只是起点,不是权限边界:真正的权限取决于被委派 harness 自身的运行环境,
+ * 它完全可能读写该目录之外的东西。note 把这一点固定写进记录。
+ */
+export interface HarnessEnvironment {
+  command: string;
+  args: string[];
+  cwd?: string;
+  envAllow: string[];
+  timeoutMs: number;
+  maxOutputBytes: number;
+  note: string;
+}
+
 export interface HarnessRun {
   id: string;
   harnessId: string;
@@ -34,6 +51,8 @@ export interface HarnessRun {
   prompt: string;
   /** 已解析的工作目录。 */
   cwd?: string;
+  /** 派发前披露的运行环境(仅外部 CLI 通道);随记录持久化。 */
+  environment?: HarnessEnvironment;
   createdAt: string;
   startedAt?: string;
   endedAt?: string;

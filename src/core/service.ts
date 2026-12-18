@@ -51,6 +51,7 @@ import {
   todoBody,
 } from './scaffold.ts';
 import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type HarnessReceipt, type TrashEntry } from './store.ts';
+import { writeFileAtomic } from './persist.ts';
 import { ExperienceStore, selectCards, type ExperienceCard } from './experience.ts';
 import { PreimageLog, type PreimageRecord } from './preimage.ts';
 import { ProjectSpace } from './project-space.ts';
@@ -288,9 +289,14 @@ export class ProjectHubService {
       if (isTerminalStatus(run.status)) this.queueHarnessReceipt(run, run.selfReviewed ? 'self-review-run' : 'harness-run', run.status);
     }
     if (run.status === 'pending-approval') {
+      const env = run.environment;
+      // 一行摘要:命令、cwd、允许的环境变量名、超时、上限;再带上 cwd 不是权限边界的固定说明。
+      const envLine = env
+        ? `\n运行环境:命令 ${[env.command, ...env.args].join(' ')} · cwd ${env.cwd ?? '(未解析)'} · 允许的环境变量 ${env.envAllow.length ? env.envAllow.join(', ') : '(无额外变量)'} · 超时 ${env.timeoutMs}ms · 输出上限 ${env.maxOutputBytes} 字节。${env.note}`
+        : '';
       void this.push(
         'project-hub.approval-needed',
-        `有一个 Harness 委派等待人类批准:${run.harnessId}(运行 ${run.id})。人类可在「委派」面板批准或拒绝;在那之前不要声称它已执行。`,
+        `有一个 Harness 委派等待人类批准:${run.harnessId}(运行 ${run.id})。人类可在「委派」面板批准或拒绝;在那之前不要声称它已执行。${envLine}`,
         { trigger: 'piggyback', origin: 'internal', senderKey: run.harnessId, meta: { runId: run.id } },
       );
       return;
@@ -642,7 +648,11 @@ export class ProjectHubService {
   }
 
   /**
-   * 每轮结束时调用:按人设自动反思并写入 THINKING.md。
+   * 每轮结束时调用:由 host.cognition 以人设回看这一轮,有想写的才写。
+   *
+   * 反思属于 Agent 自己:不再按活动挑选项目,也不写项目状态盘点或定期感想。
+   * 有内容时只追加到部署级思考日记 `<dataDir>/project-hub/THINKING.md`;
+   * 回复 SKIP(去空白、大小写不敏感)则不写任何文件。不写 Persona、不写 Memory。
    *
    * 需要 host.cognition(Persona 提供的认知通道):由 Persona 决定上下文与预算,
    * 所以写出来的是「那个人设自己的想法」,不是代码拼的模板。没有通道就不写。
@@ -654,18 +664,18 @@ export class ProjectHubService {
     const minMs = Math.max(30, Number(this.cfg().autoThinkMinIntervalSec) || 300) * 1000;
     const now = Date.now();
     if (now - this.lastReflectAt < minMs) return;
+    // 间隔按「尝试」记账:这次即使 SKIP,也不在间隔内反复追问,防刷屏。
     this.lastReflectAt = now;
     this.reflecting = true;
     try {
-      const project = await this.reflectionProject();
-      if (!project) return;
-      const result = await host.cognition.request({ brief: this.reflectionBrief(project) });
+      const result = await host.cognition.request({
+        brief:
+          '刚结束一轮对话。以你的人格回看:有没有值得记下的想法(判断、犹豫、担心)?有就写 1-3 句第一人称;没有就只回复 SKIP。不要写项目状态盘点或定期感想。',
+      });
       if (!('text' in result)) return;
       const text = result.text.trim();
-      if (!text) return;
-      const entry = `## ${this.now()} · 自动反思\n\n${text}\n\n`;
-      await this.appendDoc(project, 'THINKING.md', thinkingMd(project), (current) => `${current.replace(/\s*$/, '\n\n')}${entry}`);
-      await this.store.appendAudit({ ts: this.now(), actor: 'ai', action: 'thinking.reflect', projectId: project.id, detail: 'host.cognition', result: 'ok' });
+      if (!text || text.toUpperCase() === 'SKIP') return;
+      await this.appendDeploymentThinking(text);
     } catch (error) {
       this.log.warn(`自动反思失败:${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -673,30 +683,17 @@ export class ProjectHubService {
     }
   }
 
-  /** 反思最近有活动的、仍未结束的项目。 */
-  private async reflectionProject(): Promise<Project | undefined> {
-    for (const summary of await this.store.list()) {
-      if (summary.status === 'archived' || summary.status === 'done') continue;
-      return this.store.get(summary.id);
+  /** 部署级思考日记:只追加,整文件读-改-写并用原子替换,不留半截文件。 */
+  private async appendDeploymentThinking(text: string): Promise<void> {
+    const file = path.join(this.ctx.dataDir, 'project-hub', 'THINKING.md');
+    let current = '';
+    try {
+      current = await fs.readFile(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw error;
     }
-    return undefined;
-  }
-
-  private reflectionBrief(project: Project): string {
-    const steps = [...project.steps].sort((a, b) => a.order - b.order);
-    const current = steps.find((s) => s.status === 'doing') ?? steps.find((s) => s.status !== 'done');
-    const open = project.todos.filter((t) => t.status !== 'done');
-    const blocked = project.todos.filter((t) => t.status === 'blocked');
-    const review = project.proposals.filter((p) => p.status === 'review');
-    return [
-      `你正以自己的人格参与项目「${project.name}」(摘要:${project.summary || '未填写'})。`,
-      `当前步骤:${current ? current.title : '没有'};未完成任务 ${open.length};阻塞 ${blocked.length};待评审提案 ${review.length}。`,
-      open[0] ? `下一个任务:${open[0].title}。` : '',
-      '请用第一人称写下你此刻真实的想法(1-3 句):担心什么、想先做什么、有什么判断或犹豫。',
-      '只输出想法本身,不要标题、列表或状态复述;不要编造已完成的事。',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const entry = `## ${this.now()} · 反思\n\n${text}\n\n`;
+    await writeFileAtomic(file, `${current}${entry}`);
   }
 
   /** 往 COOPANION.md 追加记录:kind=user(用户所写)或 association(Coopanion 联想)。 */

@@ -91,6 +91,45 @@ describe('HarnessRunner', () => {
     expect(done.outputTail).toContain('hello harness');
   });
 
+  it('待审运行在派发前披露环境:解析后的参数、cwd、环境变量白名单、超时与输出上限', async () => {
+    const entry: HarnessEntry = {
+      ...ENTRIES[0]!,
+      id: 'env',
+      args: ['--root', '{projectRoot}', '--run', '{runId}'],
+      envAllow: ['HUB_TOKEN'],
+      timeoutMs: 1234,
+      maxOutputBytes: 2048,
+    };
+    const runner = new HarnessRunner(makeDeps({ entries: () => [entry] }));
+    const run = await runner.request({ harnessId: 'env', prompt: 'x', requestedBy: 'ai' });
+    expect(run.status).toBe('pending-approval');
+    expect(run.environment).toMatchObject({
+      command: process.execPath,
+      args: ['--root', scratch, '--run', run.id],
+      cwd: scratch,
+      envAllow: ['HUB_TOKEN'],
+      timeoutMs: 1234,
+      maxOutputBytes: 2048,
+    });
+    expect(run.environment!.note).toContain('权限取决于被委派 harness 自身的运行环境');
+    expect(run.environment!.note).toContain('cwd 只是起点');
+
+    // 随运行记录持久化:重启后与面板读到的都是同一份披露。
+    const onDisk = JSON.parse(await readFile(join(scratch, 'runs.json'), 'utf8')) as HarnessRun[];
+    const saved = onDisk.find((r) => r.id === run.id);
+    expect(saved?.environment?.args).toEqual(['--root', scratch, '--run', run.id]);
+    expect(saved?.environment?.envAllow).toEqual(['HUB_TOKEN']);
+    expect(saved?.environment?.cwd).toBe(scratch);
+  });
+
+  it('未单独配置超时与上限时,披露的是实际生效的全局默认值', async () => {
+    const runner = new HarnessRunner(makeDeps({ requireApproval: () => false }));
+    const run = await runner.request({ harnessId: 'echo', prompt: 'x', requestedBy: 'ai' });
+    expect(run.environment?.timeoutMs).toBe(5000);
+    expect(run.environment?.maxOutputBytes).toBe(65536);
+    await waitFor(() => runner.status(run.id) as HarnessRun, isTerminal);
+  });
+
   it('AI 不能自己批准', async () => {
     const runner = new HarnessRunner(makeDeps());
     const run = await runner.request({ harnessId: 'echo', prompt: 'x', requestedBy: 'ai' });

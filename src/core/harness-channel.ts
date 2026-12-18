@@ -18,6 +18,39 @@ import type { HarnessLedger, HarnessRun } from './harness-ledger.ts';
 const TAIL = 4000;
 const PLACEHOLDER = /\{(promptFile|projectRoot|runId)\}/g;
 
+/**
+ * 派发前披露里的固定说明:cwd 只是进程起点,不是权限边界。
+ * 写进运行记录,提醒读者别把「cwd 在纳管目录内」误读成「只能在那里活动」。
+ */
+export const HARNESS_ENVIRONMENT_NOTE = '权限取决于被委派 harness 自身的运行环境;cwd 只是起点,不代表它只能在该目录活动';
+
+/** 参数模板里三个占位符的解析结果。 */
+export interface HarnessArgVars {
+  runId: string;
+  projectRoot: string;
+  promptFile: string;
+}
+
+/** 把白名单条目的参数模板解析成实际参数;执行与派发前披露共用这一份实现。 */
+export function resolveHarnessArgs(args: readonly string[], vars: HarnessArgVars): string[] {
+  return args.map((arg) =>
+    arg
+      .replace(/\{runId\}/g, vars.runId)
+      .replace(/\{projectRoot\}/g, vars.projectRoot)
+      .replace(/\{promptFile\}/g, vars.promptFile),
+  );
+}
+
+/** 生效超时:条目单独配置优先,否则用全局默认。披露与执行共用。 */
+export function effectiveTimeoutMs(entry: HarnessEntryConfig, fallback: number): number {
+  return entry.timeoutMs > 0 ? entry.timeoutMs : fallback;
+}
+
+/** 生效输出上限:条目上限不能超过全局上限。披露与执行共用。 */
+export function effectiveMaxOutputBytes(entry: HarnessEntryConfig, fallback: number): number {
+  return Math.min(entry.maxOutputBytes > 0 ? entry.maxOutputBytes : fallback, fallback);
+}
+
 /** 一条执行通道:两条通道真正共享的只有这两个接缝。 */
 export interface HarnessChannel {
   /** 执行一条已进入 running 的运行;entry 只有 cli 通道需要。 */
@@ -70,10 +103,10 @@ export class CliChannel implements HarnessChannel {
     }
     // 已被取消/判终的运行不再占租约、不写 prompt 文件。
     if (run.status !== 'running' || run.cancelRequested) return;
-    const timeout = entry.timeoutMs > 0 ? entry.timeoutMs : this.deps.timeoutMs();
+    const timeout = effectiveTimeoutMs(entry, this.deps.timeoutMs());
     // 租约 = 超时 + 宽限;即使取消逻辑失灵,到期也会被 sweep 强制终止。
     await ledger.lease(run, new Date(Date.now() + timeout + 60000).toISOString());
-    const cap = Math.min(entry.maxOutputBytes > 0 ? entry.maxOutputBytes : this.deps.maxOutputBytes(), this.deps.maxOutputBytes());
+    const cap = effectiveMaxOutputBytes(entry, this.deps.maxOutputBytes());
     let stdout = '';
     let stderr = '';
     let size = 0;
@@ -199,12 +232,7 @@ export class CliChannel implements HarnessChannel {
       promptFile = path.join(this.deps.logDir, `${run.id}-prompt.txt`);
       await fs.writeFile(promptFile, run.prompt, 'utf8');
     }
-    return entry.args.map((arg) =>
-      arg
-        .replace(/\{runId\}/g, run.id)
-        .replace(/\{projectRoot\}/g, run.cwd ?? '')
-        .replace(/\{promptFile\}/g, promptFile),
-    );
+    return resolveHarnessArgs(entry.args, { runId: run.id, projectRoot: run.cwd ?? '', promptFile });
   }
 
   private buildEnv(entry: HarnessEntryConfig, run: HarnessRun): NodeJS.ProcessEnv {

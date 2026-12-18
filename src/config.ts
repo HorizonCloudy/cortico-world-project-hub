@@ -44,9 +44,9 @@ export interface ProjectHubConfigSection {
   scaffoldOnCreate: boolean;
   /** 任务/步骤/项目变更后自动刷新 TODO.md、HANDOFF.md 的自动区块。 */
   autoSyncDocs: boolean;
-  /** 每轮对话结束后,由 host.cognition 按人设自动写一条反思到 THINKING.md。 */
+  /** 每轮对话结束后,由 host.cognition 以人设回看,有想写的才追加到部署级 THINKING.md。 */
   autoThink: boolean;
-  /** 两次自动反思的最小间隔(秒)。 */
+  /** 两次自动反思尝试的最小间隔(秒),防刷屏。 */
   autoThinkMinIntervalSec: number;
   /** 人类纳管的根目录;AI 只能在这些目录之内读写。 */
   managedDirs: string[];
@@ -134,13 +134,13 @@ export const PROJECT_HUB_CONFIG_GROUP: ConfigGroup = {
       'worlds.project-hub.autoThink': {
         type: 'boolean',
         title: '每轮结束自动反思',
-        description: '借助 host.cognition 按人设写一条想法到 THINKING.md;宿主没有该通道时不写。',
+        description: '借助 host.cognition 以人设回看这一轮:有想写的才追加到部署级 THINKING.md,回复 SKIP 则不写;宿主没有该通道时不写。',
         'x-hot': true,
       },
       'worlds.project-hub.autoThinkMinIntervalSec': {
         type: 'integer',
         title: '自动反思最小间隔',
-        description: '两次自动反思之间至少间隔多少秒,避免每轮都写。',
+        description: '两次自动反思尝试之间至少间隔多少秒,避免每轮都追问。',
         minimum: 30,
         maximum: 86400,
         'x-suffix': '秒',
