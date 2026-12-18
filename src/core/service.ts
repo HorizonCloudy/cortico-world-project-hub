@@ -110,14 +110,16 @@ export interface DocWriteResult {
 export interface OverviewPanelState {
   managedDirs: string[];
   projects: ProjectSummary[];
-  harnesses: HarnessEntry[];
+  /** 只投影 id/label:总览只用它把 harnessId 显示成名字。 */
+  harnesses: Array<Pick<HarnessEntry, 'id' | 'label'>>;
   pending: HarnessRun[];
 }
 
 export interface SettingsPanelState {
   managedDirs: string[];
-  projects: ProjectSummary[];
-  harnesses: HarnessEntry[];
+  /** 只投影 id/rootDir:设置面板只用根目录前缀统计受影响项目。 */
+  projects: Array<Pick<ProjectSummary, 'id' | 'rootDir'>>;
+  harnesses: Array<Pick<HarnessEntry, 'id' | 'label' | 'command' | 'cwd' | 'envAllow'>>;
   /** 配置面(从 schema 派生,键随 config.ts 自动增减)。 */
   config: Record<string, unknown>;
   backups: BackupEntry[];
@@ -128,7 +130,8 @@ export interface DelegatePanelState {
   harnesses: HarnessEntry[];
   pending: HarnessRun[];
   runs: HarnessRun[];
-  projects: ProjectSummary[];
+  /** 只投影 id/name:委派卡片只用它做项目标签。 */
+  projects: Array<Pick<ProjectSummary, 'id' | 'name'>>;
   requireApproval: boolean;
 }
 
@@ -1283,17 +1286,18 @@ export class ProjectHubService {
     return {
       managedDirs: [...(cfg.managedDirs ?? [])],
       projects: await this.store.list(),
-      harnesses: this.listHarnesses(),
+      harnesses: this.listHarnesses().map(({ id, label }) => ({ id, label })),
       pending: this.pendingRuns(),
     };
   }
 
   async settingsState(): Promise<SettingsPanelState> {
     const cfg = this.cfg();
+    const projects = await this.store.list();
     return {
       managedDirs: [...(cfg.managedDirs ?? [])],
-      projects: await this.store.list(),
-      harnesses: this.listHarnesses(),
+      projects: projects.map(({ id, rootDir }) => ({ id, rootDir })),
+      harnesses: this.listHarnesses().map(({ id, label, command, cwd, envAllow }) => ({ id, label, command, cwd, envAllow })),
       config: this.scalarConfig(),
       backups: await this.store.listBackups(),
       trash: await this.store.listTrash(),
@@ -1305,7 +1309,7 @@ export class ProjectHubService {
       harnesses: this.listHarnesses(),
       pending: this.pendingRuns(),
       runs: this.runs.recent(20),
-      projects: await this.store.list(),
+      projects: (await this.store.list()).map(({ id, name }) => ({ id, name })),
       requireApproval: this.cfg().harnessRequireApproval !== false,
     };
   }
