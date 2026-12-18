@@ -26,6 +26,7 @@ function sample(overrides: Partial<Project> = {}): Project {
     summary: '',
     status: 'idea',
     rootDir: 'C:/tmp/demo',
+    directories: [{ id: 'main', path: 'C:/tmp/demo' }],
     tags: [],
     revision: 1,
     createdAt: now,

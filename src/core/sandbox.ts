@@ -90,6 +90,11 @@ export function isPathInside(root: string, target: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 
+/** 两个路径是否指向同一位置(规范化后比较,大小写按平台处理)。 */
+export function samePath(a: string, b: string): boolean {
+  return comparable(normalizePath(a)) === comparable(normalizePath(b));
+}
+
 function globToRegExp(pattern: string): RegExp {
   const body = pattern
     .split('*')

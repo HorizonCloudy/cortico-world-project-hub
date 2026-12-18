@@ -42,6 +42,7 @@ export const LIMITS = {
   tag: 40,
   tags: 20,
   path: 400,
+  directories: 20,
   steps: 200,
   todos: 2000,
   proposals: 500,
@@ -114,13 +115,24 @@ export interface DocRef {
   size?: number;
 }
 
+/** 项目下的一个目录;一个项目可以包含多个目录。 */
+export interface ProjectDirectory {
+  /** 稳定 id,文档路径可用 `<id>/相对路径` 寻址。 */
+  id: string;
+  /** 绝对真实路径,必须落在某个纳管目录内。 */
+  path: string;
+  label?: string;
+}
+
 export interface Project {
   id: string;
   name: string;
   summary: string;
   status: ProjectStatus;
-  /** 项目空间根目录的绝对真实路径,必须落在某个纳管目录内。 */
+  /** 主文件夹的绝对真实路径 = directories[0].path,必须落在某个纳管目录内。 */
   rootDir: string;
+  /** 项目包含的目录,主文件夹恒在第一位。 */
+  directories: ProjectDirectory[];
   tags: string[];
   /** 乐观并发版本号:每次成功写入 +1。 */
   revision: number;
@@ -148,6 +160,8 @@ export interface ProjectSummary {
     todosDone: number;
     proposals: number;
     docs: number;
+    /** 项目包含的目录数(旧面板不渲染这个键也没关系)。 */
+    directories?: number;
   };
 }
 
@@ -328,15 +342,68 @@ function parseDoc(raw: unknown): DocRef {
   return doc;
 }
 
+/** 目录 id 是文档寻址前缀:不能含路径分隔符,也不能是 . / .. */
+function directoryId(value: unknown, what: string): string {
+  const id = text(value, what, 64);
+  if (id === '.' || id === '..' || /[\\/]/.test(id)) {
+    throw new ModelError(`项目文件损坏:${what} 不能作为路径前缀(${id})`);
+  }
+  return id;
+}
+
+/** 同一路径的键:Windows 上大小写不敏感,忽略末尾分隔符。 */
+function pathKey(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+}
+
+/** 目录表:主文件夹恒在第一位;旧项目文件(无目录表)自动补一个主目录。 */
+function parseDirectories(raw: unknown, rootDir: string): ProjectDirectory[] {
+  const list = raw === undefined || raw === null ? [] : arr(raw, 'project.directories', LIMITS.directories);
+  const out: ProjectDirectory[] = [];
+  for (const [i, item] of list.entries()) {
+    const d = obj(item, `directory[${i}]`);
+    const dir: ProjectDirectory = {
+      id: directoryId(d.id, `directory[${i}].id`),
+      path: text(d.path, `directory[${i}].path`, 2048),
+    };
+    const label = optionalText(d.label, `directory[${i}].label`, LIMITS.name);
+    if (label) dir.label = label;
+    out.push(dir);
+  }
+  if (!out.length) return [{ id: 'main', path: rootDir }];
+  const mainIndex = out.findIndex((d) => d.path === rootDir);
+  if (mainIndex < 0) {
+    const taken = new Set(out.map((d) => d.id));
+    let id = 'main';
+    for (let n = 2; taken.has(id); n += 1) id = `main-${n}`;
+    out.unshift({ id, path: rootDir });
+  } else if (mainIndex > 0) {
+    out.unshift(out.splice(mainIndex, 1)[0]!);
+  }
+  const ids = new Set<string>();
+  const paths = new Set<string>();
+  for (const d of out) {
+    if (ids.has(d.id)) throw new ModelError(`项目文件损坏:目录 id 重复(${d.id})`);
+    const key = pathKey(d.path);
+    if (paths.has(key)) throw new ModelError(`项目文件损坏:目录路径重复(${d.path})`);
+    ids.add(d.id);
+    paths.add(key);
+  }
+  return out;
+}
+
 /** 从磁盘 JSON 重建一个 Project;任何字段不合规都抛 ModelError。 */
 export function parseProject(raw: unknown): Project {
   const o = obj(raw, 'project');
+  const rootDir = text(o.rootDir, 'project.rootDir', 2048);
   const project: Project = {
     id: text(o.id, 'project.id', 64),
     name: text(o.name, 'project.name', LIMITS.name),
     summary: text(o.summary ?? '', 'project.summary', LIMITS.summary, { allowEmpty: true }),
     status: oneOf(o.status, PROJECT_STATUSES, 'project.status'),
-    rootDir: text(o.rootDir, 'project.rootDir', 2048),
+    rootDir,
+    directories: parseDirectories(o.directories, rootDir),
     tags: cleanTags(o.tags ?? []),
     revision: Number.isInteger(o.revision) && Number(o.revision) >= 1 ? Number(o.revision) : 1,
     createdAt: stamp(o.createdAt, 'project.createdAt'),
@@ -377,6 +444,7 @@ export function summarize(p: Project): ProjectSummary {
       todosDone,
       proposals: p.proposals.length,
       docs: p.docs.length,
+      directories: p.directories.length,
     },
   };
 }

@@ -31,12 +31,13 @@ import {
   type Actor,
   type Priority,
   type Project,
+  type ProjectDirectory,
   type ProjectSummary,
   type ProposalStatus,
   type StepStatus,
   type TodoStatus,
 } from './model.ts';
-import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, isPathInside, normalizePath } from './sandbox.ts';
+import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, isPathInside, normalizePath, samePath } from './sandbox.ts';
 import {
   autoBlock,
   coopanionMd,
@@ -298,14 +299,15 @@ export class ProjectHubService {
         for (const summary of await this.store.list()) {
           const project = await this.store.get(summary.id);
           for (const doc of project.docs) {
-            if (doc.tracked) out.push({ projectId: project.id, projectName: project.name, rootDir: project.rootDir, path: doc.path, lastHash: doc.lastHash });
+            if (doc.tracked) out.push({ projectId: project.id, projectName: project.name, rootDir: project.rootDir, directories: project.directories, path: doc.path, lastHash: doc.lastHash });
           }
         }
         return out;
       },
       hashDoc: async (doc: TrackedDoc) => {
         try {
-          const file = await this.sandbox().readText(doc.rootDir, doc.path, { maxChars: 1 });
+          // 经项目空间寻址:文档路径可能是 `<dirId>/...`,目录同样要过沙箱。
+          const file = await this.space.read({ rootDir: doc.rootDir, directories: doc.directories }, doc.path, { maxChars: 1 });
           return { hash: file.sha256, size: file.bytes };
         } catch (error) {
           if (error instanceof SandboxError && /不存在/.test(error.message)) return null;
@@ -382,6 +384,7 @@ export class ProjectHubService {
       summary: input.summary === undefined ? '' : cleanText(input.summary, LIMITS.summary, '项目摘要', { allowEmpty: true }),
       status: isProjectStatus(input.status) ? input.status : 'idea',
       rootDir: input.rootDir,
+      directories: [{ id: 'main', path: input.rootDir }],
       tags: cleanTags(input.tags),
       revision: 1,
       createdAt: now,
@@ -394,8 +397,15 @@ export class ProjectHubService {
   }
 
   private async assertRootFree(rootDir: string): Promise<void> {
-    const dup = (await this.store.list()).find((p) => normalizePath(p.rootDir) === normalizePath(rootDir));
-    if (dup) throw new Error(`该目录已登记为项目:${dup.name}(${dup.id})`);
+    const target = normalizePath(rootDir);
+    // 比对每个项目的全部目录,不只是主目录:同一目录不能被两个项目登记。
+    for (const summary of await this.store.list()) {
+      const project = await this.store.get(summary.id);
+      const hit =
+        normalizePath(project.rootDir) === target ||
+        (project.directories ?? []).some((d) => normalizePath(d.path) === target);
+      if (hit) throw new Error(`该目录已登记为项目:${project.name}(${project.id})`);
+    }
   }
 
   /** 在纳管目录下新建项目文件夹并登记。 */
@@ -445,6 +455,48 @@ export class ProjectHubService {
         project.status = patch.status;
       }
       if (patch.tags !== undefined) project.tags = cleanTags(patch.tags);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 项目目录(人类专属:AI 工具面没有目录管理工具)
+  // -------------------------------------------------------------------------
+
+  private newDirectoryId(project: Project): string {
+    let id = newId('d');
+    while (project.directories.some((d) => d.id === id)) id = newId('d');
+    return id;
+  }
+
+  /** 人类专属:把一个已存在、且位于纳管根内的目录加入项目。 */
+  async addProjectDirectory(projectId: string, dirPath: unknown, actor: Actor, label?: unknown): Promise<Project> {
+    if (actor !== 'human') throw new Error('项目目录只能由人类在面板修改');
+    const raw = String(dirPath ?? '').trim();
+    if (!raw) throw new Error('目录路径不能为空');
+    // 不因为调用方说它是项目目录就信任:必须存在、是目录、realpath 在某个纳管根内。
+    const real = await this.sandbox().resolveProjectRoot(raw);
+    const cleanLabel = label === undefined ? undefined : cleanText(label, LIMITS.name, '目录标签', { allowEmpty: true });
+    return this.mutate(projectId, { actor, action: 'project.directory.add', sync: false }, (project) => {
+      if (project.directories.length >= LIMITS.directories) throw new Error(`一个项目最多 ${LIMITS.directories} 个目录`);
+      if (project.directories.some((d) => samePath(d.path, real))) throw new Error('该目录已属于本项目');
+      const entry: ProjectDirectory = { id: this.newDirectoryId(project), path: real };
+      if (cleanLabel) entry.label = cleanLabel;
+      project.directories.push(entry);
+    });
+  }
+
+  /** 人类专属:移除项目的一个附加目录;主目录不能移除。 */
+  async removeProjectDirectory(projectId: string, dirId: unknown, actor: Actor): Promise<Project> {
+    if (actor !== 'human') throw new Error('项目目录只能由人类在面板修改');
+    const id = String(dirId ?? '').trim();
+    if (!id) throw new Error('目录 id 不能为空');
+    return this.mutate(projectId, { actor, action: 'project.directory.remove', sync: false }, (project) => {
+      const index = project.directories.findIndex((d) => d.id === id);
+      if (index < 0) throw new ModelError(`目录不存在:${id}`);
+      if (index === 0 || samePath(project.directories[index]!.path, project.rootDir)) {
+        throw new Error('不能移除主目录');
+      }
+      project.directories.splice(index, 1);
     });
   }
 
@@ -1057,7 +1109,14 @@ export class ProjectHubService {
     const current = this.cfg().managedDirs ?? [];
     const next = current.filter((d) => normalizePath(d) !== target);
     if (next.length === current.length) throw new Error('该目录不在纳管清单');
-    const affected = (await this.store.list()).filter((p) => isPathInside(target, p.rootDir));
+    // 受影响的不仅是主目录:项目的附加目录也可能落在被移除的根下。
+    const affected: ProjectSummary[] = [];
+    for (const summary of await this.store.list()) {
+      const project = await this.store.get(summary.id).catch(() => undefined);
+      if (project && (isPathInside(target, project.rootDir) || project.directories.some((d) => isPathInside(target, d.path)))) {
+        affected.push(summary);
+      }
+    }
     this.ctx.persist({ managedDirs: next });
     await this.store.appendAudit({ ts: this.now(), actor: 'human', action: 'managedDir.remove', detail: target, result: 'ok' });
     return { managedDirs: next, affectedProjects: affected };
@@ -1382,6 +1441,8 @@ export class ProjectHubService {
         list: () => this.listProjects(),
         get: () => this.getProject(str(0)),
         update: () => this.updateProject(str(0), obj(1) as { name?: unknown; summary?: unknown; status?: unknown; tags?: unknown }, 'human', typeof args[2] === 'number' ? args[2] : undefined),
+        addDirectory: () => this.addProjectDirectory(str(0), str(1), 'human', args[2] === undefined ? undefined : str(2, '参数 2')),
+        removeDirectory: () => this.removeProjectDirectory(str(0), str(1), 'human'),
         addStep: () => this.addStep(str(0), { title: args[1], order: args[2] }, 'human'),
         updateStep: () => this.updateStep(str(0), str(1), obj(2) as { title?: unknown; status?: unknown; order?: unknown }, 'human'),
         addTodo: () => this.addTodo(str(0), { title: args[1], stepId: args[2], priority: args[3] }, 'human'),

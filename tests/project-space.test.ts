@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectSpace } from '../src/core/project-space.ts';
@@ -82,5 +82,53 @@ describe('ProjectSpace', () => {
   it('append 在初始文本上追加', async () => {
     await space.append(project(), 'THINKING.md', '# T\n', (current) => `${current}entry\n`);
     expect(await readFile(join(root, 'THINKING.md'), 'utf8')).toBe('# T\nentry\n');
+  });
+
+  it('多目录:<dirId>/rel 寻址到对应目录,裸 rel 仍相对主目录', async () => {
+    const other = join(base, 'managed', 'other');
+    await mkdir(other, { recursive: true });
+    await writeFile(join(root, 'note.md'), 'main');
+    await writeFile(join(other, 'note.md'), 'other');
+    const multi = {
+      id: 'p_1234abcd',
+      rootDir: root,
+      directories: [
+        { id: 'main', path: root },
+        { id: 'd_other', path: other },
+      ],
+    };
+
+    expect((await space.read(multi, 'note.md')).text).toBe('main');
+    expect((await space.read(multi, 'd_other/note.md')).text).toBe('other');
+    const resolved = await space.resolveRead(multi, 'd_other/note.md');
+    expect(resolved.root).toBe(await realpath(other));
+    expect(resolved.relative).toBe('note.md');
+
+    await space.write(multi, 'd_other/sub/new.md', 'x', { mode: 'create', overwriteOk: true });
+    expect(await readFile(join(other, 'sub', 'new.md'), 'utf8')).toBe('x');
+    await space.append(multi, 'd_other/log.md', '# L\n', (current) => `${current}e\n`);
+    expect(await readFile(join(other, 'log.md'), 'utf8')).toBe('# L\ne\n');
+
+    const deleted = await space.delete(multi, 'd_other/note.md', undefined, { softDeleteOk: true });
+    expect(deleted.trashId).toBeTruthy();
+    await expect(space.read(multi, 'd_other/note.md')).rejects.toThrow(/不存在/);
+  });
+
+  it('目录被移出纳管清单后访问被拒,不回退到主目录', async () => {
+    const outside = join(base, 'outside');
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, 'a.md'), 'outside');
+    // 主目录里同名文件存在,也不能因为附加目录失效就悄悄读它。
+    await writeFile(join(root, 'a.md'), 'main');
+    const multi = {
+      id: 'p_1234abcd',
+      rootDir: root,
+      directories: [
+        { id: 'main', path: root },
+        { id: 'd_out', path: outside },
+      ],
+    };
+    await expect(space.read(multi, 'd_out/a.md')).rejects.toThrow(/不在任何纳管目录内/);
+    await expect(space.write(multi, 'd_out/b.md', 'x', { mode: 'create', overwriteOk: true })).rejects.toThrow(/不在任何纳管目录内/);
   });
 });

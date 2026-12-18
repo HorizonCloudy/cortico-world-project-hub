@@ -10,6 +10,7 @@ const project: Project = {
   summary: '摘要',
   status: 'active',
   rootDir: 'C:/work/demo',
+  directories: [{ id: 'main', path: 'C:/work/demo' }],
   tags: [],
   revision: 3,
   createdAt: NOW,

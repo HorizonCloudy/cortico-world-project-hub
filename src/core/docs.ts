@@ -11,6 +11,8 @@ export interface TrackedDoc {
   projectId: string;
   projectName?: string;
   rootDir: string;
+  /** 项目目录表;路径以 `<dirId>/` 开头时按它寻址。旧调用方可省略。 */
+  directories?: Array<{ id: string; path: string }>;
   path: string;
   lastHash?: string;
 }
