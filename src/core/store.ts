@@ -70,6 +70,11 @@ function shortHash(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
 
+/** 审计链摘要:上一行摘要 + 本行正文。 */
+function auditHash(prev: string, event: unknown): string {
+  return createHash('sha256').update(`${prev}:${JSON.stringify(event)}`).digest('hex').slice(0, 16);
+}
+
 export class ProjectStore {
   readonly root: string;
   readonly projectsDir: string;
@@ -227,9 +232,55 @@ export class ProjectStore {
     });
   }
 
+  /**
+   * 追加审计。每条带 `prev`(上一行的 h)与 `h`(本行摘要):删改任意一行都能被发现。
+   * 这是防篡改可检测,不是防篡改:有全权限的一方仍能重写整条链。
+   */
   async appendAudit(event: AuditEvent): Promise<void> {
     await fs.mkdir(this.root, { recursive: true });
-    await fs.appendFile(this.auditFile, `${JSON.stringify(event)}\n`, 'utf8');
+    const prev = await this.lastAuditHash();
+    const h = auditHash(prev, event);
+    await fs.appendFile(this.auditFile, `${JSON.stringify({ ...event, prev, h })}\n`, 'utf8');
+  }
+
+  private async lastAuditHash(): Promise<string> {
+    try {
+      const raw = await fs.readFile(this.auditFile, 'utf8');
+      const lines = raw.split('\n').filter((line) => line.trim());
+      const last = lines[lines.length - 1];
+      if (!last) return '';
+      const parsed = JSON.parse(last) as { h?: unknown };
+      return typeof parsed.h === 'string' ? parsed.h : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** 校验审计链;返回第一处断点(1 起的行号)。旧的无链记录按前缀跳过。 */
+  async verifyAuditChain(): Promise<{ ok: boolean; brokenAt?: number }> {
+    let raw = '';
+    try {
+      raw = await fs.readFile(this.auditFile, 'utf8');
+    } catch {
+      return { ok: true };
+    }
+    let prev = '';
+    const lines = raw.split('\n').filter((line) => line.trim());
+    for (let i = 0; i < lines.length; i += 1) {
+      let parsed: AuditEvent & { prev?: string; h?: string };
+      try {
+        parsed = JSON.parse(lines[i]!);
+      } catch {
+        return { ok: false, brokenAt: i + 1 };
+      }
+      if (typeof parsed.h !== 'string') continue; // 升级前的旧记录,无链可比
+      const { prev: gotPrev, h: gotH, ...rest } = parsed;
+      // 第一行的 prev 可能是已被保留期清掉的历史,拿它当链起点。
+      if (i === 0) prev = gotPrev ?? '';
+      if ((gotPrev ?? '') !== prev || gotH !== auditHash(prev, rest)) return { ok: false, brokenAt: i + 1 };
+      prev = gotH;
+    }
+    return { ok: true };
   }
 
   private get pendingAuditFile(): string {

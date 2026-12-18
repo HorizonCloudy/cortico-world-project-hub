@@ -214,6 +214,10 @@ export class ProjectHubService {
     this.host = host;
     await this.store.ensure();
     await this.store.pruneAudit(this.cfg().auditRetentionDays);
+    const chain = await this.store.verifyAuditChain();
+    if (!chain.ok) {
+      this.log.warn(`审计链在第 ${chain.brokenAt} 行断裂:有人改过审计文件。`);
+    }
     await this.store.reconcileAudit();
     await this.preimages.reconcile();
     await this.preimages.prune(this.cfg().auditRetentionDays);
@@ -1163,7 +1167,15 @@ export class ProjectHubService {
 
   /** 供工具回执注入的紧凑提示;没有启用卡时返回 undefined。 */
   async experienceHint(code?: string, projectId?: string): Promise<string | undefined> {
-    const selected = selectCards(await this.experience.list(), { code, projectId });
+    // 不信任文件里的 enabled:必须有磁盘上通过的评估报告才注入,
+    // 这样别的 World 直接改卡片文件也绕不过证据闸。
+    const verified: ExperienceCard[] = [];
+    for (const card of await this.experience.list()) {
+      if (!card.enabled) continue;
+      const report = await this.evaluator.report(card.id);
+      if (report?.pass === true) verified.push(card);
+    }
+    const selected = selectCards(verified, { code, projectId });
     return selected.text || undefined;
   }
 

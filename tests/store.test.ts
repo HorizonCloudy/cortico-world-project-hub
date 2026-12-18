@@ -143,6 +143,18 @@ describe('ProjectStore', () => {
     expect((await fresh.readAudit(10)).some((e) => e.action === 'audit.recovered')).toBe(true);
   });
 
+  it('审计链可校验,篡改任意一行会被发现', async () => {
+    await store.appendAudit({ ts: '2026-01-01T00:00:00Z', actor: 'ai', action: 'a', result: 'ok' });
+    await store.appendAudit({ ts: '2026-01-02T00:00:00Z', actor: 'ai', action: 'b', result: 'ok' });
+    expect(await store.verifyAuditChain()).toEqual({ ok: true });
+    const file = join(dataDir, 'project-hub', 'audit.jsonl');
+    const text = await readFile(file, 'utf8');
+    await writeFile(file, text.replace('"action":"b"', '"action":"c"'));
+    const broken = await store.verifyAuditChain();
+    expect(broken.ok).toBe(false);
+    expect(broken.brokenAt).toBe(2);
+  });
+
   it('审计按保留天数清理', async () => {
     const clocked = new ProjectStore({ dataDir, clock: () => new Date('2026-06-01T00:00:00Z') });
     await clocked.appendAudit({ ts: '2026-01-01T00:00:00Z', actor: 'ai', action: 'old', result: 'ok' });
