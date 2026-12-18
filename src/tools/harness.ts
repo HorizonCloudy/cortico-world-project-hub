@@ -15,6 +15,7 @@ export function harnessTools(svc: ProjectHubService): ToolDef[] {
           prompt: reqStr(args, 'prompt'),
           projectId: optStr(args, 'projectId'),
           todoId: optStr(args, 'todoId'),
+          proposalId: optStr(args, 'proposalId'),
         },
         'ai',
       );

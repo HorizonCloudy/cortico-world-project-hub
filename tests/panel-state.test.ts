@@ -47,7 +47,7 @@ describe('面板窄查询', () => {
 
   it('委派只带自己用的键,项目只投影 id/name', async () => {
     const state = await svc.delegateState();
-    expect(Object.keys(state).sort()).toEqual(['harnesses', 'pending', 'projects', 'requireApproval', 'runs']);
+    expect(Object.keys(state).sort()).toEqual(['executionMode', 'harnesses', 'pending', 'projects', 'requireApproval', 'runs']);
     expect(Object.keys(state.projects[0]!).sort()).toEqual(['id', 'name']);
   });
 });

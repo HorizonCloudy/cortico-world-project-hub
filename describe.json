@@ -1030,6 +1030,10 @@
           "todoId": {
             "type": "string",
             "description": "Optional: the task this run works on."
+          },
+          "proposalId": {
+            "type": "string",
+            "description": "Optional: link this run to a project proposal. In require-approval mode the proposal must already be approved by a human, or the run is rejected."
           }
         },
         "required": [

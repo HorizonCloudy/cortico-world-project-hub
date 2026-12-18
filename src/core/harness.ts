@@ -24,6 +24,10 @@ export interface HarnessRequestInput {
   projectId?: string;
   projectRoot?: string;
   todoId?: string;
+  /** 关联的项目提案;会记进运行记录并出现在执行回执里。 */
+  proposalId?: string;
+  /** self-review 档位:跳过人类审批门,运行记录标 selfReviewed。 */
+  selfReview?: boolean;
   requestedBy: 'ai' | 'human';
 }
 
@@ -139,19 +143,23 @@ export class HarnessRunner {
     }
     validateEntryTemplate(entry);
     const cwd = await this.deps.resolveCwd(entry.cwd === 'project' ? input.projectRoot : undefined);
+    const selfReview = input.selfReview === true;
     const run: HarnessRun = {
       id: newId('h'),
       harnessId: entry.id,
       channel: 'cli',
-      status: this.deps.requireApproval() ? 'pending-approval' : 'running',
+      // 自我审核档位显式跳过人类审批门;其余沿用配置的审批门。
+      status: selfReview || !this.deps.requireApproval() ? 'running' : 'pending-approval',
       projectId: input.projectId,
       todoId: input.todoId,
+      proposalId: input.proposalId,
       prompt,
       cwd,
       createdAt: this.deps.now(),
       requestedBy: input.requestedBy,
       rev: 1,
     };
+    if (selfReview) run.selfReviewed = true;
     await this.ledger.create(run);
     if (run.status === 'running') {
       await this.ledger.begin(run);
@@ -172,11 +180,13 @@ export class HarnessRunner {
       status: 'running',
       projectId: input.projectId,
       todoId: input.todoId,
+      proposalId: input.proposalId,
       prompt,
       createdAt: this.deps.now(),
       requestedBy: input.requestedBy,
       rev: 1,
     };
+    if (input.selfReview === true) run.selfReviewed = true;
     await this.ledger.create(run);
     await this.ledger.begin(run);
     await this.cognition.execute(run);

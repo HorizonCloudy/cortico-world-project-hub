@@ -15,6 +15,15 @@ import { writeJsonAtomic } from './persist.ts';
 
 export type AuditActor = 'ai' | 'human' | 'harness';
 
+/** 一次 Harness 执行的审计回执:时间、运行、提案、动作与结果,事后可查。 */
+export interface HarnessReceipt {
+  at: string;
+  runId: string;
+  proposalId?: string;
+  action: string;
+  result: string;
+}
+
 export interface AuditEvent {
   ts: string;
   actor: AuditActor;
@@ -23,6 +32,8 @@ export interface AuditEvent {
   /** 同一次写操作的关联 id;审计补记时据此对账。 */
   opId?: string;
   detail?: string;
+  /** Harness 执行回执(action=harness.receipt 时带)。 */
+  receipt?: HarnessReceipt;
   beforeHash?: string;
   afterHash?: string;
   result: 'ok' | 'denied' | 'error';
@@ -85,6 +96,8 @@ export class ProjectStore {
   private readonly trashManifest: string;
   private readonly clock: () => Date;
   private readonly locks = new Map<string, Promise<unknown>>();
+  /** 审计追加串行化:并行追加会各自读到同一个 prev,把哈希链写断。 */
+  private auditQueue: Promise<void> = Promise.resolve();
 
   constructor(opts: { dataDir: string; clock?: () => Date }) {
     this.root = path.join(opts.dataDir, 'project-hub');
@@ -237,10 +250,14 @@ export class ProjectStore {
    * 这是防篡改可检测,不是防篡改:有全权限的一方仍能重写整条链。
    */
   async appendAudit(event: AuditEvent): Promise<void> {
-    await fs.mkdir(this.root, { recursive: true });
-    const prev = await this.lastAuditHash();
-    const h = auditHash(prev, event);
-    await fs.appendFile(this.auditFile, `${JSON.stringify({ ...event, prev, h })}\n`, 'utf8');
+    const write = this.auditQueue.catch(() => {}).then(async () => {
+      await fs.mkdir(this.root, { recursive: true });
+      const prev = await this.lastAuditHash();
+      const h = auditHash(prev, event);
+      await fs.appendFile(this.auditFile, `${JSON.stringify({ ...event, prev, h })}\n`, 'utf8');
+    });
+    this.auditQueue = write.catch(() => {});
+    return write;
   }
 
   private async lastAuditHash(): Promise<string> {

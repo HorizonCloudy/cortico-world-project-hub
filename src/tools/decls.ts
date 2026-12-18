@@ -319,6 +319,11 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
       prompt: { type: 'string' },
       projectId: { type: 'string', description: 'Optional: gives the harness the project root as cwd.' },
       todoId: { type: 'string', description: 'Optional: the task this run works on.' },
+      proposalId: {
+        type: 'string',
+        description:
+          'Optional: link this run to a project proposal. In require-approval mode the proposal must already be approved by a human, or the run is rejected.',
+      },
     }, ['harnessId', 'prompt']),
   },
   {

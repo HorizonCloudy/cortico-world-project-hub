@@ -11,9 +11,10 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { WorldHost } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
-import { PROJECT_HUB_CONFIG_GROUP, PROJECT_HUB_DEFAULTS, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
+import { PROJECT_HUB_CONFIG_GROUP, PROJECT_HUB_DEFAULTS, type ExecutionMode, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
 import { DocMonitor, type DocChange, type TrackedDoc } from './docs.ts';
 import { HarnessRunner, type HarnessEntry, type HarnessRun } from './harness.ts';
+import { isTerminalStatus } from './harness-ledger.ts';
 import {
   LIMITS,
   ModelError,
@@ -49,7 +50,7 @@ import {
   thinkingMd,
   todoBody,
 } from './scaffold.ts';
-import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type TrashEntry } from './store.ts';
+import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type HarnessReceipt, type TrashEntry } from './store.ts';
 import { ExperienceStore, selectCards, type ExperienceCard } from './experience.ts';
 import { PreimageLog, type PreimageRecord } from './preimage.ts';
 import { ProjectSpace } from './project-space.ts';
@@ -134,6 +135,8 @@ export interface DelegatePanelState {
   /** 只投影 id/name:委派卡片只用它做项目标签。 */
   projects: Array<Pick<ProjectSummary, 'id' | 'name'>>;
   requireApproval: boolean;
+  /** 当前执行档位:require-approval 或 self-review。 */
+  executionMode: ExecutionMode;
 }
 
 /** 只在文件名层面清洗,不改变用户语义;Windows 非法字符换成 -。 */
@@ -162,6 +165,9 @@ export class ProjectHubService {
   private writeTimes: number[] = [];
   private lastReflectAt = 0;
   private reflecting = false;
+  /** 回执写入串行化:保证 started 一定排在终态之前,也不和别的审计追加抢哈希链。 */
+  private receiptQueue: Promise<void> = Promise.resolve();
+  private readonly receiptKeys = new Set<string>();
 
   constructor(ctx: WorldContext<ProjectHubConfigSection>, log: ServiceLog = silentLog) {
     this.ctx = ctx;
@@ -199,6 +205,11 @@ export class ProjectHubService {
 
   private now(): string {
     return new Date().toISOString();
+  }
+
+  /** 执行档位:未知值一律回落到默认的 require-approval(fail closed)。 */
+  private executionMode(): ExecutionMode {
+    return this.cfg().executionMode === 'self-review' ? 'self-review' : 'require-approval';
   }
 
   sandbox(): Sandbox {
@@ -271,6 +282,11 @@ export class ProjectHubService {
   }
 
   private emitHarness(run: HarnessRun): void {
+    // 执行回执:关联提案的运行在两种档位下都留痕;self-review 运行从开始就留痕。
+    if (run.proposalId || run.selfReviewed) {
+      if (run.selfReviewed && run.status === 'running') this.queueHarnessReceipt(run, 'self-review-run', 'started');
+      if (isTerminalStatus(run.status)) this.queueHarnessReceipt(run, run.selfReviewed ? 'self-review-run' : 'harness-run', run.status);
+    }
     if (run.status === 'pending-approval') {
       void this.push(
         'project-hub.approval-needed',
@@ -287,6 +303,34 @@ export class ProjectHubService {
         { trigger: 'debounce', origin: 'external', senderKey: run.harnessId, meta: { runId: run.id, status: run.status } },
       );
     }
+  }
+
+  /**
+   * 追加一条 harness.receipt 审计。写队列串行,保证同一运行的 started 先于终态;
+   * 失败只记日志,不影响运行本身。
+   */
+  private queueHarnessReceipt(run: HarnessRun, action: string, result: string): void {
+    const key = `${run.id}:${action}:${result}`;
+    if (this.receiptKeys.has(key)) return;
+    this.receiptKeys.add(key);
+    const at = this.now();
+    const receipt: HarnessReceipt = { at, runId: run.id, proposalId: run.proposalId, action, result };
+    this.receiptQueue = this.receiptQueue
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await this.store.appendAuditSafe({
+            ts: at,
+            actor: 'harness',
+            action: 'harness.receipt',
+            projectId: run.projectId,
+            receipt,
+            result: result === 'failed' || result === 'interrupted' ? 'error' : 'ok',
+          });
+        } catch (error) {
+          this.log.warn(`写 Harness 回执失败:${error instanceof Error ? error.message : String(error)}`);
+        }
+      });
   }
 
   private createDocMonitor(): DocMonitor {
@@ -355,7 +399,12 @@ export class ProjectHubService {
     return {
       'project-hub.managedRoots': roots.length ? roots.map((r) => `「${r}」`).join('、') : '(尚未设置,人类需在「设置与安全」面板添加)',
       'project-hub.harnessCount': String((cfg.harnesses ?? []).length),
-      'project-hub.approvalMode': cfg.harnessRequireApproval !== false ? '需要人类批准' : '无需批准(高风险)',
+      'project-hub.approvalMode':
+        cfg.executionMode === 'self-review'
+          ? '自我审核(Agent 可自行审核后执行,每笔写审计回执)'
+          : cfg.harnessRequireApproval !== false
+            ? '需要人类批准'
+            : '无需批准(高风险)',
     };
   }
 
@@ -1289,15 +1338,47 @@ export class ProjectHubService {
     return sandbox.firstRoot();
   }
 
-  async requestHarness(input: { harnessId: string; prompt: string; projectId?: string; todoId?: string }, actor: Actor): Promise<HarnessRun> {
-    let projectRoot: string | undefined;
-    if (input.projectId) {
-      const project = await this.store.get(input.projectId);
-      projectRoot = project.rootDir;
-      if (input.todoId && !project.todos.some((t) => t.id === input.todoId)) throw new Error(`任务不存在:${input.todoId}`);
+  /** 没给 projectId 时,按提案 id 找到它所属的项目。 */
+  private async findProjectByProposal(proposalId: string): Promise<Project | undefined> {
+    for (const summary of await this.store.list()) {
+      const project = await this.store.get(summary.id).catch(() => undefined);
+      if (project?.proposals.some((p) => p.id === proposalId)) return project;
     }
-    const run = await this.runs.request({ ...input, projectRoot, requestedBy: actor === 'human' ? 'human' : 'ai' });
-    await this.store.appendAudit({ ts: this.now(), actor, action: 'harness.request', projectId: input.projectId, detail: `${run.harnessId}:${run.id}:${run.status}`, result: 'ok' });
+    return undefined;
+  }
+
+  async requestHarness(
+    input: { harnessId: string; prompt: string; projectId?: string; todoId?: string; proposalId?: string },
+    actor: Actor,
+  ): Promise<HarnessRun> {
+    const proposalId = input.proposalId?.trim() || undefined;
+    let project: Project | undefined;
+    if (input.projectId) project = await this.store.get(input.projectId);
+    if (proposalId && !project) project = await this.findProjectByProposal(proposalId);
+    if (proposalId) {
+      const proposal = project?.proposals.find((p) => p.id === proposalId);
+      if (!project || !proposal) throw new Error(`提案不存在:${proposalId}`);
+      // 默认硬拒绝由代码判定,不靠模型自觉:未批准的提案不能关联执行。
+      if (this.executionMode() === 'require-approval' && proposal.status !== 'approved') {
+        throw new Error(
+          `提案未获批准,执行被拒绝:提案 ${proposalId} 当前状态是 ${proposal.status}。缺少的权限:人类在「项目」面板批准该提案(approve);批准前不能执行与它关联的 Harness 委派。`,
+        );
+      }
+    }
+    if (input.todoId && project && !project.todos.some((t) => t.id === input.todoId)) {
+      throw new Error(`任务不存在:${input.todoId}`);
+    }
+    const run = await this.runs.request({
+      harnessId: input.harnessId,
+      prompt: input.prompt,
+      projectId: project?.id,
+      projectRoot: project?.rootDir,
+      todoId: input.todoId,
+      proposalId,
+      selfReview: this.executionMode() === 'self-review',
+      requestedBy: actor === 'human' ? 'human' : 'ai',
+    });
+    await this.store.appendAudit({ ts: this.now(), actor, action: 'harness.request', projectId: run.projectId, detail: `${run.harnessId}:${run.id}:${run.status}${proposalId ? `:${proposalId}` : ''}`, result: 'ok' });
     return run;
   }
 
@@ -1370,6 +1451,7 @@ export class ProjectHubService {
       runs: this.runs.recent(20),
       projects: (await this.store.list()).map(({ id, name }) => ({ id, name })),
       requireApproval: this.cfg().harnessRequireApproval !== false,
+      executionMode: this.executionMode(),
     };
   }
 

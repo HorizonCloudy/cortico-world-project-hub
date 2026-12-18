@@ -42,6 +42,10 @@ export interface HarnessRun {
   outputFile?: string;
   error?: string;
   requestedBy: 'ai' | 'human';
+  /** 关联的项目提案;有值时执行受提案批准状态约束,并写执行回执。 */
+  proposalId?: string;
+  /** self-review 档位下由 Agent 自行审核后执行(跳过人类审批门),记下来供事后核对。 */
+  selfReviewed?: boolean;
   approvedBy?: 'human';
   approvedAt?: string;
   cancelRequested?: boolean;
@@ -230,16 +234,20 @@ export class HarnessLedger {
 
   /** 宿主重启/停止:把所有 running 记录标成 interrupted(不改写已终结的)。 */
   async interruptRunning(reason: string): Promise<number> {
-    let count = 0;
+    const interrupted: HarnessRun[] = [];
     for (const run of this.runs) {
       if (run.status !== 'running') continue;
       run.status = 'interrupted';
       run.endedAt = this.opts.now();
       run.error = reason;
       this.bump(run);
-      count += 1;
+      interrupted.push(run);
     }
-    if (count) await this.save().catch(() => {});
-    return count;
+    if (interrupted.length) {
+      await this.save().catch(() => {});
+      // 终态也要对外可见:执行回执靠这个通知落审计,不能只改文件。
+      for (const run of interrupted) this.emit(run);
+    }
+    return interrupted.length;
   }
 }

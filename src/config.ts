@@ -1,5 +1,14 @@
 import type { ConfigGroup } from 'cortico/core/types.ts';
 
+/**
+ * 执行档位:
+ * - require-approval(默认):提案未获人类批准时,关联的执行请求由代码硬拒绝;
+ *   其余委派沿用人类审批门。
+ * - self-review:Agent 可自行审核后执行(跳过人类审批门),但每一笔都写审计回执。
+ * 只能由人类经面板/部署配置修改,AI 没有写入口。
+ */
+export type ExecutionMode = 'require-approval' | 'self-review';
+
 /** 人类在「设置与安全」面板里配置的一个外部 Harness。 */
 export interface HarnessEntryConfig {
   /** 工具里引用的稳定 id,如 codex。 */
@@ -59,6 +68,8 @@ export interface ProjectHubConfigSection {
   allowSoftDelete: boolean;
   /** Harness 委派是否必须由人类批准。 */
   harnessRequireApproval: boolean;
+  /** 执行档位;默认 require-approval,self-review 会跳过人类审批门但必须写回执。 */
+  executionMode: ExecutionMode;
   /** Harness 默认超时(毫秒)。 */
   harnessTimeoutMs: number;
   /** Harness 输出默认上限(字节)。 */
@@ -83,6 +94,7 @@ export const PROJECT_HUB_DEFAULTS: ProjectHubConfigSection = {
   allowOverwrite: true,
   allowSoftDelete: true,
   harnessRequireApproval: true,
+  executionMode: 'require-approval',
   harnessTimeoutMs: 120000,
   harnessMaxOutputBytes: 262144,
   auditRetentionDays: 30,
@@ -185,6 +197,14 @@ export const PROJECT_HUB_CONFIG_GROUP: ConfigGroup = {
         title: 'Harness 委派需要人类批准',
         description: '关掉后 AI 可以直接启动白名单里的外部命令,风险显著提高。',
         'x-warning': true,
+        'x-hot': true,
+      },
+      'worlds.project-hub.executionMode': {
+        type: 'string',
+        title: '执行档位',
+        description:
+          'require-approval:提案未获批准时拒绝关联执行,其余委派等人类批准;self-review:Agent 自行审核后执行,跳过人类审批门,但每一笔都写审计回执,事后可查。',
+        enum: ['require-approval', 'self-review'],
         'x-hot': true,
       },
       'worlds.project-hub.harnessTimeoutMs': {
