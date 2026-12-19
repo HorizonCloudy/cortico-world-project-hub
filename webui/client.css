@@ -101,6 +101,7 @@
 .ph-bp__code-title { flex: 1; color: var(--ph-ink-dim); font-size: 11px; }
 .ph-bp__code-body { margin: 0; max-height: 220px; overflow: auto; padding: 8px; font-family: var(--ph-mono); font-size: 10.5px; line-height: 1.5; white-space: pre; }
 .ph-bp__import { width: 100%; font-family: var(--ph-mono); font-size: 11px; }
+.ph-bp__filerow { display: flex; align-items: center; gap: 6px; }
 @media (max-width: 720px) {
   .ph-bp__body { flex-direction: column; }
   .ph-bp__side { width: auto; }

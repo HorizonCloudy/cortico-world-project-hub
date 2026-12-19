@@ -3854,6 +3854,7 @@ function mountBlueprint(ctx) {
         const file = h(ui, 'input');
         file.type = 'file';
         file.accept = '.json,application/json';
+        file.hidden = true;
         file.addEventListener('change', () => {
           const chosen = file.files && file.files[0];
           if (!chosen) return;
@@ -3863,7 +3864,9 @@ function mountBlueprint(ctx) {
           file.value = '';
         });
         m.body.append(area);
-        m.body.append(button(ctx, L('选择文件…', 'Choose file…'), 'ph-btn ph-btn--outline ph-btn--sm', () => file.click()), file);
+        const fileRow = h(ui, 'div', 'ph-bp__filerow');
+        fileRow.append(button(ctx, L('选择文件…', 'Choose file…'), 'ph-btn ph-btn--outline ph-btn--sm', () => file.click()), file);
+        m.body.append(fileRow);
         m.foot.append(modalActions(ui,
           button(ctx, L('应用(导入)', 'Apply (import)'), 'ph-btn ph-btn--primary', () => { const text = area.value; m.close(); importGraph(text); }),
           cancelButton(ctx, m, { cancel: L('取消', 'Cancel') }),
