@@ -1,0 +1,6 @@
+# describe.json 逐字节内嵌这个文件的原文:src/world.ts 把它登记为 role=envPrompt 的 promptDoc,
+# cortico 的 exportDescribe 用 readTextFile 读出内容写进 prompts[].content。
+# 在 core.autocrlf=true 的 Windows 检出上它会被换成 CRLF,内嵌内容就与已提交的 describe.json 差一处换行,
+# 宿主的 check:extension 与 scripts/check-describe.ts 都会报不一致,所以钉成 LF。
+# 其余文件没有被内嵌(工具与事件的声明都来自代码里的字符串),不做全仓库归一化。
+src/ENV_PROMPT.md text eol=lf

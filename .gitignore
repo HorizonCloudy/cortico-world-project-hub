@@ -1,3 +1,10 @@
 node_modules/
 dist/
 *.log
+
+# archify 生成物:图与回执可以随时重跑,只保留 candidate-*.json 源规格
+.archify/**/*.html
+.archify/**/*.finalize.json
+.archify/**/*.finalize-summary.json
+.archify/**/*.browser-check.json
+.archify/**/*.delivery.json

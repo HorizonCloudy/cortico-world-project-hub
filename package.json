@@ -38,7 +38,9 @@
   ],
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:describe": "tsx scripts/check-describe.ts",
+    "check": "pnpm typecheck && pnpm test && pnpm check:describe"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

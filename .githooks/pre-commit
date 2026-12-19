@@ -1,0 +1,18 @@
+#!/bin/sh
+# 提交前快检:类型 + describe 漂移。
+# 只在暂存区改到相关文件时运行;失败即阻止提交。
+# 用 --no-verify 跳过等于放弃护栏,CI 会再拦一次。
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+if ! printf '%s\n' "$staged" | grep -qE '^(src/|scripts/|package\.json$|describe\.json$|\.gitattributes$)'; then
+  exit 0
+fi
+echo "[pre-commit] pnpm typecheck && pnpm check:describe"
+if ! pnpm typecheck; then
+  echo "[pre-commit] typecheck 失败,已阻止提交。" >&2
+  exit 1
+fi
+if ! pnpm check:describe; then
+  echo "[pre-commit] describe.json 与代码不一致:运行 pnpm check:describe --write 后一起提交。" >&2
+  exit 1
+fi
