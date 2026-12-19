@@ -32,21 +32,21 @@ const expectOnly = (n: number): EvalCase[] =>
 describe('评估器', () => {
   it('留出集有正向增量、零假阳性、canary 通过 → pass', () => {
     const report = runEvaluation(expectOnly(3), [card('x_1')], 'x_1');
-    expect(report.pass).toBe(true);
+    expect(report.passed).toBe(true);
     expect(report.improvement).toBe(3);
     expect(report.canary).toBe('pass');
   });
 
   it('用例不足 → 不给通过', () => {
     const report = runEvaluation(expectOnly(2), [card('x_1')], 'x_1');
-    expect(report.pass).toBe(false);
+    expect(report.passed).toBe(false);
     expect(report.reason).toContain('用例不足');
   });
 
   it('出现假阳性 → 不给通过', () => {
     const cases: EvalCase[] = [...expectOnly(3), { id: 'neg', code: 'X', expect: [], forbid: ['x_1'] }];
     const report = runEvaluation(cases, [card('x_1')], 'x_1');
-    expect(report.pass).toBe(false);
+    expect(report.passed).toBe(false);
     expect(report.falsePositives).toBe(1);
   });
 
@@ -60,8 +60,8 @@ describe('评估器', () => {
     const cases: EvalCase[] = [...expectOnly(3), { id: 'combo', code: 'C', expect: [], forbid: ['x_2'] }];
     const cards = [card('x_1'), card('x_2', { enabled: true })];
     const report = runEvaluation(cases, cards, 'x_1');
-    expect(report.composition.pass).toBe(false);
-    expect(report.pass).toBe(false);
+    expect(report.composition.passed).toBe(false);
+    expect(report.passed).toBe(false);
     expect(report.reason).toContain('组合');
   });
 
@@ -69,7 +69,7 @@ describe('评估器', () => {
     const cases: EvalCase[] = expectOnly(3).map((c) => ({ ...c, projectId: 'p_other' }));
     const report = runEvaluation(cases, [card('x_1', { scope: 'p_mine' })], 'x_1');
     expect(report.hits).toBe(0);
-    expect(report.pass).toBe(false);
+    expect(report.passed).toBe(false);
   });
 });
 
@@ -89,6 +89,6 @@ describe('EvalStore', () => {
     await expect(store.addCase({ note: '空用例' })).rejects.toThrow();
     const report = runEvaluation(expectOnly(3), [card('x_1')], 'x_1');
     await store.saveReport(report);
-    expect((await store.report('x_1'))?.pass).toBe(true);
+    expect((await store.report('x_1'))?.passed).toBe(true);
   });
 });

@@ -156,6 +156,8 @@ describe('AI 工具面', () => {
   });
 
   it('没有 cognition 通道时明确报错', async () => {
+    // 需要批准的档位下 AI 不带已批准提案会先被闸门拒绝;这里测的是通道缺失,切到自我审核档位。
+    ctx.persist({ executionMode: 'self-review' });
     await expect(call('proj_harness_run', { harnessId: 'cognition', prompt: 'x' })).rejects.toThrow(/host\.cognition/);
   });
 
@@ -204,8 +206,8 @@ describe('AI 工具面', () => {
     // 没有机器证据时,人类也不能启用。
     await expect(svc.panelInvoke('settings', 'experienceEnable', [card.id, true])).rejects.toThrow(/评估/);
     for (let i = 0; i < 3; i += 1) await svc.panelInvoke('settings', 'evalCaseAdd', [{ code: `CASE_${i}`, expect: [card.id] }]);
-    const report = JSON.parse(await call('proj_eval_run', { cardId: card.id })) as { pass: boolean };
-    expect(report.pass).toBe(true);
+    const report = JSON.parse(await call('proj_eval_run', { cardId: card.id })) as { passed: boolean };
+    expect(report.passed).toBe(true);
     await svc.panelInvoke('settings', 'experienceEnable', [card.id, true]);
     expect((await svc.listExperience()).find((c) => c.id === card.id)?.enabled).toBe(true);
     const project = await makeProject();

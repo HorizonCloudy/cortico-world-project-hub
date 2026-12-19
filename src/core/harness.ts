@@ -53,6 +53,8 @@ export interface HarnessDeps {
   cognition: () => CognitionHost | undefined;
   secret: (name: string) => string;
   emit: (run: HarnessRun) => void;
+  /** 启动子进程之前 await(自我审核先写 started 回执);抛错即拒绝执行。 */
+  beforeStart?: (run: HarnessRun) => Promise<void>;
   now: () => string;
 }
 
@@ -130,6 +132,11 @@ export class HarnessRunner {
     return this.ledger.recent(limit);
   }
 
+  /** 纯查询:待审与运行中的数量。 */
+  activeCount(): number {
+    return this.ledger.activeCount();
+  }
+
   /** 纯查询:单条或最近运行。 */
   status(id?: string): HarnessRun | HarnessRun[] {
     if (id) return { ...this.ledger.get(id) };
@@ -175,10 +182,22 @@ export class HarnessRunner {
     if (selfReview) run.selfReviewed = true;
     await this.ledger.create(run);
     if (run.status === 'running') {
+      await this.guardStart(run);
       await this.ledger.begin(run);
       this.dispatch(run, entry);
     }
     return { ...run };
+  }
+
+  /** 启动前的回执闸:写不出来就不执行(自我审核的回执是唯一的补偿控制)。 */
+  private async guardStart(run: HarnessRun): Promise<void> {
+    try {
+      await this.deps.beforeStart?.(run);
+    } catch (error) {
+      const message = `回执写入失败,未执行:${error instanceof Error ? error.message : String(error)}`;
+      await this.ledger.finish(run, { status: 'failed', error: message });
+      throw new Error(message);
+    }
   }
 
   /**
@@ -220,6 +239,7 @@ export class HarnessRunner {
     };
     if (input.selfReview === true) run.selfReviewed = true;
     await this.ledger.create(run);
+    await this.guardStart(run);
     await this.ledger.begin(run);
     await this.cognition.execute(run);
     return { ...run };
@@ -237,8 +257,24 @@ export class HarnessRunner {
   /** 人类批准一条待审运行并启动它。expectedRev 是面板渲染时看到的修订号,过期即拒。 */
   async approve(id: string, actor: 'human', expectedRev?: number): Promise<HarnessRun> {
     if (actor !== 'human') throw new Error('只有人类可以批准 Harness 运行');
-    const entry = this.deps.entries().find((e) => e.id === this.ledger.get(id).harnessId);
+    const pending = this.ledger.get(id);
+    const entry = this.deps.entries().find((e) => e.id === pending.harnessId);
     if (!entry) throw new Error('该 Harness 已从白名单移除,无法执行');
+    // 披露与执行必须一致:待审期间条目或全局参数被改过,就不能拿旧披露去批准。
+    if (pending.environment) {
+      const now = this.describeEnvironment(entry, pending.id, pending.environment.cwd ?? '');
+      const changed: string[] = [];
+      if (now.command !== pending.environment.command) changed.push('command');
+      if (JSON.stringify(now.args) !== JSON.stringify(pending.environment.args)) changed.push('args');
+      if (JSON.stringify(now.envAllow) !== JSON.stringify(pending.environment.envAllow)) changed.push('envAllow');
+      if (now.timeoutMs !== pending.environment.timeoutMs) changed.push('timeoutMs');
+      if (now.maxOutputBytes !== pending.environment.maxOutputBytes) changed.push('maxOutputBytes');
+      if (changed.length) {
+        const message = `Harness 配置或全局参数在待审期间被修改(${changed.join('、')}),与批准时的披露不一致;请重新发起`;
+        await this.ledger.finish(pending, { status: 'failed', error: message });
+        throw new Error(message);
+      }
+    }
     const run = await this.ledger.approve(id, expectedRev);
     this.dispatch(run, entry);
     return { ...run };

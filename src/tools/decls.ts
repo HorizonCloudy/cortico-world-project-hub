@@ -51,18 +51,18 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     tags: ['read'],
     parameters: schema({
       projectId,
-      path: { type: 'string', description: 'Path relative to the project root.' },
+      path: { type: 'string', description: 'Path relative to the main directory. A file in an extra directory is addressed as `@<dirId>/path` (see `directories` in proj_show).' },
       maxChars: { type: 'integer', minimum: 100, maximum: 100000, description: 'Default 20000; longer text is truncated and the receipt says so.' },
     }, ['projectId', 'path']),
   },
   {
     name: 'proj_doc_search',
-    description: 'Search text across the project space (denied, binary and oversized files are skipped).',
+    description: 'Search text across the project space (denied, binary and oversized files are skipped). Searches every directory of the project; results in extra directories are prefixed with `@<dirId>/`.',
     tags: ['read'],
     parameters: schema({
       projectId,
       query: { type: 'string' },
-      pathPrefix: { type: 'string', description: 'Optional subdirectory relative to the project root.' },
+      pathPrefix: { type: 'string', description: 'Optional: `@<dirId>/sub` searches only that directory; any other prefix filters main-directory results.' },
     }, ['projectId', 'query']),
   },
   {
@@ -172,7 +172,7 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
   },
   {
     name: 'proj_proposal_update',
-    description: 'Update a proposal: title/body, draft/review status, prediction, observation window, minimum evidence or metrics draft. Approving, rejecting and the final verdict are human-only.',
+    description: 'Update a proposal: title/body, draft/review status, prediction, observation window, minimum evidence or metrics draft. Once a proposal is submitted for approval, AI can only update metrics. Approving, rejecting and the final verdict are human-only.',
     tags: ['write'],
     parameters: schema({
       projectId,
@@ -192,7 +192,7 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     tags: ['act'],
     parameters: schema({
       projectId,
-      path: { type: 'string', description: 'Path relative to the project root.' },
+      path: { type: 'string', description: 'Path relative to the main directory. A file in an extra directory is addressed as `@<dirId>/path` (see `directories` in proj_show).' },
       content: { type: 'string' },
       mode: { type: 'string', enum: ['create', 'replace', 'append'] },
       expectedSha256: { type: 'string', description: 'Optional: reject if the current file hash differs.' },
@@ -204,7 +204,7 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     tags: ['act'],
     parameters: schema({
       projectId,
-      path: { type: 'string' },
+      path: { type: 'string', description: 'Path relative to the main directory; `@<dirId>/path` for an extra directory.' },
       expectedSha256: { type: 'string' },
     }, ['projectId', 'path']),
   },
@@ -214,7 +214,7 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     tags: ['act'],
     parameters: schema({
       projectId,
-      path: { type: 'string' },
+      path: { type: 'string', description: 'Optional: target path relative to the main directory; defaults to .project-hub/export.json.' },
     }, ['projectId']),
   },
   {
@@ -322,7 +322,7 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
       proposalId: {
         type: 'string',
         description:
-          'Optional: link this run to a project proposal. In require-approval mode the proposal must already be approved by a human, or the run is rejected.',
+          'Link this run to a project proposal. In require-approval mode an AI request must link a proposal already approved by a human, or it is rejected; a human request may omit it.',
       },
     }, ['harnessId', 'prompt']),
   },

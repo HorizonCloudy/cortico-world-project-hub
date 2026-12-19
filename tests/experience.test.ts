@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
+import { PROJECT_HUB } from '../src/definition.ts';
+import { ProjectHubService } from '../src/core/service.ts';
+import { EvalStore, type EvalReport } from '../src/core/evaluator.ts';
 import {
   EXPERIENCE_LIMITS,
   ExperienceError,
@@ -95,5 +99,39 @@ describe('经验卡', () => {
   it('token 估算随文本增长', () => {
     expect(estimateTokens('abcd')).toBe(2);
     expect(estimateTokens('a'.repeat(100))).toBeGreaterThan(estimateTokens('a'.repeat(10)));
+  });
+});
+
+describe('经验提示的证据闸', () => {
+  it('已启用但没有通过评估报告的卡不注入;有通过报告才注入', async () => {
+    const scratch = await mkdtemp(join(tmpdir(), 'hub-exp-hint-'));
+    try {
+      const ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: scratch });
+      const svc = new ProjectHubService(ctx);
+      const card = await svc.proposeExperience({ title: '提示闸卡', whenToUse: '任何场景', exitRule: '回执里能看到结果' }, 'ai');
+      // 模拟不受信任的写入方:直接改卡片文件把 enabled 置真(服务层的强制启用也不允许「没有报告」)。
+      await new ExperienceStore({ dataDir: ctx.dataDir }).setEnabled(card.id, true);
+      expect(await svc.experienceHint()).toBeUndefined();
+
+      const report: EvalReport = {
+        cardId: card.id,
+        at: new Date().toISOString(),
+        cases: 2,
+        hits: 2,
+        misses: 0,
+        falsePositives: 0,
+        baselineHits: 0,
+        improvement: 2,
+        canary: 'pass',
+        composition: { falsePositives: 0, passed: true },
+        passed: true,
+        reason: 'ok',
+        details: [],
+      };
+      await new EvalStore({ dataDir: ctx.dataDir }).saveReport(report);
+      expect(await svc.experienceHint()).toContain('提示闸卡');
+    } finally {
+      await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 });

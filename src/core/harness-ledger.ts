@@ -175,6 +175,11 @@ export class HarnessLedger {
     return this.runs.slice(-limit).reverse().map((r) => ({ ...r }));
   }
 
+  /** 待审与运行中的数量(并发上限用)。 */
+  activeCount(): number {
+    return this.runs.filter((r) => r.status === 'pending-approval' || r.status === 'running').length;
+  }
+
   /** 租约已过期的运行(活引用,供 sweep 使用)。只读:不终止、不改写。 */
   expiredLeases(nowMs = Date.now()): HarnessRun[] {
     return this.runs.filter((run) => {

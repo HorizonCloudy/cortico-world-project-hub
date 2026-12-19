@@ -43,7 +43,8 @@ async function setup(opts: { cognition?: boolean; reply?: string } = {}) {
     };
   }
   await svc.mount(host);
-  const project = await svc.createProject({ name: '反思项目', parentDir: managed, folder: 'reflect' }, 'ai');
+  // 新建项目是人类专属动作(面板);这里只是搭夹具,所以以 human 调用。
+  const project = await svc.createProject({ name: '反思项目', parentDir: managed, folder: 'reflect' }, 'human');
   return { ctx, svc, host, briefs, project };
 }
 

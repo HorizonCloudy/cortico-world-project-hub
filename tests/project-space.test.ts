@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectSpace } from '../src/core/project-space.ts';
@@ -84,7 +84,7 @@ describe('ProjectSpace', () => {
     expect(await readFile(join(root, 'THINKING.md'), 'utf8')).toBe('# T\nentry\n');
   });
 
-  it('多目录:<dirId>/rel 寻址到对应目录,裸 rel 仍相对主目录', async () => {
+  it('多目录:@<dirId>/rel 寻址到对应目录,裸 rel 仍相对主目录', async () => {
     const other = join(base, 'managed', 'other');
     await mkdir(other, { recursive: true });
     await writeFile(join(root, 'note.md'), 'main');
@@ -99,19 +99,55 @@ describe('ProjectSpace', () => {
     };
 
     expect((await space.read(multi, 'note.md')).text).toBe('main');
-    expect((await space.read(multi, 'd_other/note.md')).text).toBe('other');
-    const resolved = await space.resolveRead(multi, 'd_other/note.md');
+    expect((await space.read(multi, '@d_other/note.md')).text).toBe('other');
+    const resolved = await space.resolveRead(multi, '@d_other/note.md');
     expect(resolved.root).toBe(await realpath(other));
     expect(resolved.relative).toBe('note.md');
 
-    await space.write(multi, 'd_other/sub/new.md', 'x', { mode: 'create', overwriteOk: true });
+    const written = await space.write(multi, '@d_other/sub/new.md', 'x', { mode: 'create', overwriteOk: true });
+    expect(written.path).toBe('@d_other/sub/new.md');
     expect(await readFile(join(other, 'sub', 'new.md'), 'utf8')).toBe('x');
-    await space.append(multi, 'd_other/log.md', '# L\n', (current) => `${current}e\n`);
+    const appended = await space.append(multi, '@d_other/log.md', '# L\n', (current) => `${current}e\n`);
+    expect(appended.path).toBe('@d_other/log.md');
     expect(await readFile(join(other, 'log.md'), 'utf8')).toBe('# L\ne\n');
 
-    const deleted = await space.delete(multi, 'd_other/note.md', undefined, { softDeleteOk: true });
+    const deleted = await space.delete(multi, '@d_other/note.md', undefined, { softDeleteOk: true });
     expect(deleted.trashId).toBeTruthy();
-    await expect(space.read(multi, 'd_other/note.md')).rejects.toThrow(/不存在/);
+    await expect(space.read(multi, '@d_other/note.md')).rejects.toThrow(/不存在/);
+    // 附加目录里的写入没有落到主目录。
+    expect((await readdir(root)).sort()).toEqual(['note.md']);
+  });
+
+  it('main/x.md 永远指主目录下真实的 main/ 子目录,不再被当作目录前缀', async () => {
+    await mkdir(join(root, 'main'), { recursive: true });
+    await writeFile(join(root, 'x.md'), 'root file');
+    await writeFile(join(root, 'main', 'x.md'), 'real main subdir');
+    await writeFile(join(root, '@literal.md'), 'at file');
+    const single = { id: 'p_1234abcd', rootDir: root, directories: [{ id: 'main', path: root }] };
+
+    expect((await space.read(single, 'main/x.md')).text).toBe('real main subdir');
+    expect((await space.read(single, 'x.md')).text).toBe('root file');
+    // `@main/…` 是显式寻址主目录的写法;只有 `@` 开头却没有分隔符的仍是普通文件名。
+    expect((await space.read(single, '@main/x.md')).text).toBe('root file');
+    expect((await space.read(single, '@literal.md')).text).toBe('at file');
+
+    await space.write(single, 'main/y.md', 'here', { mode: 'create', overwriteOk: true });
+    expect(await readFile(join(root, 'main', 'y.md'), 'utf8')).toBe('here');
+    await expect(readFile(join(root, 'y.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('@未知id/x.md 直接拒绝,绝不回落到主目录', async () => {
+    await writeFile(join(root, 'x.md'), 'root file');
+    await writeFile(join(root, 'y.md'), 'root file');
+    const single = { id: 'p_1234abcd', rootDir: root, directories: [{ id: 'main', path: root }] };
+
+    await expect(space.read(single, '@d_gone/x.md')).rejects.toThrow(/目录不存在或已移除/);
+    await expect(space.resolveRead(single, '@d_gone/x.md')).rejects.toThrow(/目录不存在或已移除/);
+    await expect(space.write(single, '@d_gone/z.md', 'x', { mode: 'create', overwriteOk: true })).rejects.toThrow(/目录不存在或已移除/);
+    await expect(space.append(single, '@d_gone/log.md', '# L\n', (current) => current)).rejects.toThrow(/目录不存在或已移除/);
+    await expect(space.delete(single, '@d_gone/y.md', undefined, { softDeleteOk: true })).rejects.toThrow(/目录不存在或已移除/);
+    // 读、写、追加、删都被挡下,主目录没有被顺手造出 `@d_gone/`。
+    expect((await readdir(root)).sort()).toEqual(['x.md', 'y.md']);
   });
 
   it('目录被移出纳管清单后访问被拒,不回退到主目录', async () => {
@@ -128,7 +164,93 @@ describe('ProjectSpace', () => {
         { id: 'd_out', path: outside },
       ],
     };
-    await expect(space.read(multi, 'd_out/a.md')).rejects.toThrow(/不在任何纳管目录内/);
-    await expect(space.write(multi, 'd_out/b.md', 'x', { mode: 'create', overwriteOk: true })).rejects.toThrow(/不在任何纳管目录内/);
+    await expect(space.read(multi, '@d_out/a.md')).rejects.toThrow(/不在任何纳管目录内/);
+    await expect(space.write(multi, '@d_out/b.md', 'x', { mode: 'create', overwriteOk: true })).rejects.toThrow(/不在任何纳管目录内/);
+    expect((await readdir(root)).sort()).toEqual(['a.md']);
+  });
+
+  const twoDirs = (second: string) => ({
+    id: 'p_1234abcd',
+    rootDir: root,
+    directories: [
+      { id: 'main', path: root },
+      { id: 'd_other', path: second },
+    ],
+  });
+
+  describe('search', () => {
+    it('遍历项目全部目录:主目录是裸相对路径,附加目录带 @<id>/ 前缀', async () => {
+      const other = join(base, 'managed', 'other');
+      await mkdir(join(other, 'notes'), { recursive: true });
+      await writeFile(join(root, 'a.md'), 'NEEDLE main\n');
+      await writeFile(join(other, 'b.md'), 'NEEDLE other\n');
+      await writeFile(join(other, 'notes', 'c.md'), 'NEEDLE nested\n');
+      await writeFile(join(other, 'quiet.md'), 'nothing here\n');
+
+      const found = await space.search(twoDirs(other), 'NEEDLE');
+      expect(found.matches.map((m) => m.path).sort()).toEqual(['@d_other/b.md', '@d_other/notes/c.md', 'a.md']);
+      expect(found.matches[0]).toEqual(expect.objectContaining({ line: 1, text: expect.stringContaining('NEEDLE') }));
+      // 扫描数把没有命中的文件也算进去。
+      expect(found.scanned).toBe(4);
+      expect(found.truncated).toBe(false);
+    });
+
+    it('失效(不再纳管)的目录跳过,不拖垮整次搜索', async () => {
+      const outside = join(base, 'outside');
+      await mkdir(outside, { recursive: true });
+      await writeFile(join(outside, 'a.md'), 'NEEDLE outside\n');
+      await writeFile(join(root, 'b.md'), 'NEEDLE main\n');
+
+      const found = await space.search(twoDirs(outside), 'NEEDLE');
+      expect(found.matches.map((m) => m.path)).toEqual(['b.md']);
+    });
+
+    it('一个能搜的目录都没有时报错,不静默返回空结果', async () => {
+      const outside = join(base, 'outside');
+      await mkdir(outside, { recursive: true });
+      await writeFile(join(outside, 'a.md'), 'NEEDLE outside\n');
+
+      await expect(space.search({ rootDir: outside }, 'NEEDLE')).rejects.toThrow(/不在任何纳管目录内/);
+    });
+
+    it('pathPrefix 以 @<id>/ 开头只搜该目录;裸前缀过滤主目录的输出路径', async () => {
+      const other = join(base, 'managed', 'other');
+      await mkdir(join(other, 'notes'), { recursive: true });
+      await mkdir(join(root, 'sub'), { recursive: true });
+      await writeFile(join(root, 'a.md'), 'NEEDLE main\n');
+      await writeFile(join(root, 'sub', 'a.md'), 'NEEDLE sub\n');
+      await writeFile(join(other, 'b.md'), 'NEEDLE other\n');
+      await writeFile(join(other, 'notes', 'c.md'), 'NEEDLE nested\n');
+      const multi = twoDirs(other);
+
+      expect((await space.search(multi, 'NEEDLE', { pathPrefix: '@d_other/' })).matches.map((m) => m.path).sort()).toEqual([
+        '@d_other/b.md',
+        '@d_other/notes/c.md',
+      ]);
+      expect((await space.search(multi, 'NEEDLE', { pathPrefix: '@d_other/notes' })).matches.map((m) => m.path)).toEqual(['@d_other/notes/c.md']);
+      expect((await space.search(multi, 'NEEDLE', { pathPrefix: 'sub' })).matches.map((m) => m.path)).toEqual(['sub/a.md']);
+      // 前缀写法沿用寻址规则:未知目录直接拒绝;拒止目录同样拒绝。
+      await expect(space.search(multi, 'NEEDLE', { pathPrefix: '@d_gone/' })).rejects.toThrow(/目录不存在或已移除/);
+      await mkdir(join(root, 'secrets_archive'), { recursive: true });
+      await expect(space.search(multi, 'NEEDLE', { pathPrefix: 'secrets_archive' })).rejects.toThrow(/拒止/);
+    });
+
+    it('不返回中枢自身数据目录与部署配置里的命中', async () => {
+      // 纳管目录把部署目录也包进来时,中枢数据就在项目根之内;读得到不等于搜得到。
+      const wide = new ProjectSpace({
+        sandbox: () => new Sandbox({ roots: [base] }),
+        store,
+        preimages: new PreimageLog({ dataDir: join(base, 'data') }),
+        configFile: () => join(base, 'deployment', 'config.json'),
+        rateLimit: () => {},
+      });
+      await writeFile(join(store.root, 'audit.jsonl'), 'NEEDLE audit\n');
+      await mkdir(join(base, 'deployment'), { recursive: true });
+      await writeFile(join(base, 'deployment', 'config.json'), 'NEEDLE config\n');
+      await writeFile(join(base, 'readable.md'), 'NEEDLE public\n');
+
+      const found = await wide.search({ rootDir: base, directories: [{ id: 'main', path: base }] }, 'NEEDLE');
+      expect(found.matches.map((m) => m.path)).toEqual(['readable.md']);
+    });
   });
 });

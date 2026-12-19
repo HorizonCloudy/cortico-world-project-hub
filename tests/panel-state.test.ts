@@ -37,10 +37,21 @@ describe('面板窄查询', () => {
     expect(Object.keys(state.harnesses[0]!).sort()).toEqual(['id', 'label']);
   });
 
-  it('设置只带自己用的键,项目只投影 id/rootDir', async () => {
+  it('设置只带自己用的键,项目投影 id/rootDir 与各目录路径', async () => {
+    // 目录表里有附加目录时,设置面板才能按「受影响的目录路径」统计项目。
+    const demo = (await svc.listProjects())[0]!;
+    const extra = join(managed, 'extra');
+    await mkdir(extra);
+    await svc.addProjectDirectory(demo.id, extra, 'human', '资料');
+
     const state = await svc.settingsState();
     expect(Object.keys(state).sort()).toEqual(['backups', 'config', 'harnesses', 'managedDirs', 'projects', 'trash']);
-    expect(Object.keys(state.projects[0]!).sort()).toEqual(['id', 'rootDir']);
+    expect(state.projects).toHaveLength(1);
+    expect(Object.keys(state.projects[0]!).sort()).toEqual(['directories', 'id', 'rootDir']);
+    // 只放路径,不带 id / label;主目录在最前。
+    expect(state.projects[0]!.id).toBe(demo.id);
+    expect(state.projects[0]!.rootDir).toBe(demo.rootDir);
+    expect(state.projects[0]!.directories).toEqual([demo.rootDir, extra]);
     expect(Object.keys(state.harnesses[0]!).sort()).toEqual(['command', 'cwd', 'envAllow', 'id', 'label']);
     expect(state.config).toHaveProperty('autoSyncDocs');
   });

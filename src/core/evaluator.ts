@@ -48,8 +48,9 @@ export interface EvalReport {
   improvement: number;
   canary: 'pass' | 'fail';
   /** 组合检查:把已启用的卡与候选卡同时注入后,是否出现 forbid 违规。 */
-  composition: { falsePositives: number; pass: boolean };
-  pass: boolean;
+  composition: { falsePositives: number; passed: boolean };
+  /** 留出集有正向增量、零假阳性、canary 通过。 */
+  passed: boolean;
   reason: string;
   details: EvalDetail[];
 }
@@ -159,7 +160,7 @@ export function runEvaluation(
     const injected = new Set(selectCards(composed, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
     if (item.forbid.some((id) => injected.has(id))) compositionFalsePositives += 1;
   }
-  const compositionPass = compositionFalsePositives === 0;
+  const compositionOk = compositionFalsePositives === 0;
 
   // canary:合成一张必中的坏卡,评估器必须能把它判成违规。
   const canaryInjected = new Set(selectCards([canaryCard()], { code: 'CANARY', budget: BUDGET }).ids);
@@ -170,10 +171,10 @@ export function runEvaluation(
   const reasons: string[] = [];
   if (cases.length < minCases) reasons.push(`用例不足(${cases.length}/${minCases})`);
   if (falsePositives > 0) reasons.push(`有 ${falsePositives} 条假阳性`);
-  if (!compositionPass) reasons.push(`组合检查发现 ${compositionFalsePositives} 条冲突(已启用的卡叠加后违规)`);
+  if (!compositionOk) reasons.push(`组合检查发现 ${compositionFalsePositives} 条冲突(已启用的卡叠加后违规)`);
   if (improvement <= 0) reasons.push(`相对停用候选卡没有正向增量(${improvement})`);
   if (canary === 'fail') reasons.push('canary 未抓住已知坏卡,评估器本身不可信');
-  const pass = reasons.length === 0;
+  const passed = reasons.length === 0;
   return {
     cardId: candidateId,
     at: opts?.at ?? new Date().toISOString(),
@@ -184,9 +185,9 @@ export function runEvaluation(
     baselineHits,
     improvement,
     canary,
-    composition: { falsePositives: compositionFalsePositives, pass: compositionPass },
-    pass,
-    reason: pass ? '留出集有正向增量、零假阳性、canary 通过' : reasons.join(';'),
+    composition: { falsePositives: compositionFalsePositives, passed: compositionOk },
+    passed,
+    reason: passed ? '留出集有正向增量、零假阳性、canary 通过' : reasons.join(';'),
     details,
   };
 }
@@ -236,10 +237,21 @@ export class EvalStore {
 
   async report(cardId: string): Promise<EvalReport | undefined> {
     try {
-      const raw: unknown = JSON.parse(await fs.readFile(path.join(this.reportsDir, `${cardId}.json`), 'utf8'));
-      const o = (raw ?? {}) as Partial<EvalReport>;
-      if (typeof o.cardId !== 'string' || typeof o.pass !== 'boolean') return undefined;
-      return o as EvalReport;
+      const o = JSON.parse(await fs.readFile(path.join(this.reportsDir, `${cardId}.json`), 'utf8')) as Record<string, unknown> & {
+        cardId?: unknown;
+        passed?: unknown;
+        pass?: unknown;
+        composition?: { falsePositives?: unknown; passed?: unknown; pass?: unknown };
+      };
+      // 旧报告把布尔叫 pass:读时归一,写时只用 passed。
+      const passed = o.passed ?? o.pass;
+      if (typeof o.cardId !== 'string' || typeof passed !== 'boolean') return undefined;
+      const composition = o.composition ?? {};
+      const compositionPassed = (composition.passed ?? composition.pass) === true;
+      const falsePositives = Number(composition.falsePositives) || 0;
+      delete o.pass;
+      if (o.composition) delete o.composition.pass;
+      return { ...o, passed, composition: { falsePositives, passed: compositionPassed } } as unknown as EvalReport;
     } catch {
       return undefined;
     }

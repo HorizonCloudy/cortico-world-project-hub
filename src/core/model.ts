@@ -6,6 +6,30 @@
  */
 import { randomBytes } from 'node:crypto';
 
+/** 主目录的固定 id;`@main/…` 是显式寻址主目录的写法(裸路径本来就相对主目录)。 */
+export const MAIN_DIR_ID = 'main';
+
+/**
+ * 目录寻址:`@<dirId>/<相对路径>`。`@` 不是常见的文件名首字符,所以裸路径的首段永远只是目录名,
+ * 存量项目里真实的 `main/x.md` 不会再被当成目录前缀。
+ */
+const DIRECTORY_ADDRESS = /^@([^/\\]+)[\\/]/;
+
+/** 目录 id 只许字母、数字、下划线与连字符:它要当 `@<id>/` 前缀用,不能带分隔符或空白。 */
+const DIRECTORY_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** 解析目录寻址前缀;不是 `@<id>/` 形式时返回 null。 */
+export function parseDirectoryAddress(rel: string): { id: string; rest: string } | null {
+  if (typeof rel !== 'string') return null;
+  const match = DIRECTORY_ADDRESS.exec(rel);
+  return match ? { id: match[1]!, rest: rel.slice(match[0].length) } : null;
+}
+
+/** 路径是否以 `@<id>/` 的目录寻址形式书写。 */
+export function isDirectoryAddressed(rel: string): boolean {
+  return parseDirectoryAddress(rel) !== null;
+}
+
 export const PROJECT_STATUSES = ['idea', 'proposal', 'active', 'paused', 'done', 'archived'] as const;
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 
@@ -106,7 +130,10 @@ export interface Proposal {
   updatedAt: string;
 }
 
-/** 被纳管的项目空间文档;path 相对项目根。 */
+/**
+ * 被纳管的项目空间文档。path 是寻址写法:主目录里的文档是相对项目根的裸路径,
+ * 附加目录里的写成 `@<dirId>/<相对路径>`。
+ */
 export interface DocRef {
   path: string;
   tracked: boolean;
@@ -117,7 +144,7 @@ export interface DocRef {
 
 /** 项目下的一个目录;一个项目可以包含多个目录。 */
 export interface ProjectDirectory {
-  /** 稳定 id,文档路径可用 `<id>/相对路径` 寻址。 */
+  /** 稳定 id,文档路径用 `@<id>/相对路径` 寻址。 */
   id: string;
   /** 绝对真实路径,必须落在某个纳管目录内。 */
   path: string;
@@ -342,10 +369,10 @@ function parseDoc(raw: unknown): DocRef {
   return doc;
 }
 
-/** 目录 id 是文档寻址前缀:不能含路径分隔符,也不能是 . / .. */
+/** 目录 id 是文档寻址前缀(`@<id>/`):不能含路径分隔符或空白,也不能是 . / .. */
 function directoryId(value: unknown, what: string): string {
   const id = text(value, what, 64);
-  if (id === '.' || id === '..' || /[\\/]/.test(id)) {
+  if (!DIRECTORY_ID.test(id)) {
     throw new ModelError(`项目文件损坏:${what} 不能作为路径前缀(${id})`);
   }
   return id;
@@ -371,12 +398,15 @@ function parseDirectories(raw: unknown, rootDir: string): ProjectDirectory[] {
     if (label) dir.label = label;
     out.push(dir);
   }
-  if (!out.length) return [{ id: 'main', path: rootDir }];
-  const mainIndex = out.findIndex((d) => d.path === rootDir);
+  if (!out.length) return [{ id: MAIN_DIR_ID, path: rootDir }];
+  // 大小写按平台处理:Windows 上目录表里的路径与 rootDir 只是大小写不同时,它就是主目录,
+  // 不能再补一个 `main-2` 进去(那会撞上后面的「目录路径重复」,把整份数据判坏)。
+  const mainKey = pathKey(rootDir);
+  const mainIndex = out.findIndex((d) => pathKey(d.path) === mainKey);
   if (mainIndex < 0) {
     const taken = new Set(out.map((d) => d.id));
-    let id = 'main';
-    for (let n = 2; taken.has(id); n += 1) id = `main-${n}`;
+    let id = MAIN_DIR_ID;
+    for (let n = 2; taken.has(id); n += 1) id = `${MAIN_DIR_ID}-${n}`;
     out.unshift({ id, path: rootDir });
   } else if (mainIndex > 0) {
     out.unshift(out.splice(mainIndex, 1)[0]!);
@@ -391,6 +421,24 @@ function parseDirectories(raw: unknown, rootDir: string): ProjectDirectory[] {
     paths.add(key);
   }
   return out;
+}
+
+/**
+ * 旧的寻址写法 `<dirId>/rest` → `@<dirId>/rest`。多目录功能昨天才上线、尚未发布,
+ * 存量登记只可能是这个形状。只迁移非主目录的 id:首段是 `main` 的原样保留,
+ * 因为 `main/x.md` 现在指的就是主目录下真实的 main/ 子目录。
+ */
+function migrateDocAddresses(project: Project): void {
+  const ids = new Set(project.directories.slice(1).map((d) => d.id));
+  if (!ids.size) return;
+  for (const doc of project.docs) {
+    if (isDirectoryAddressed(doc.path)) continue;
+    const sep = doc.path.search(/[\\/]/);
+    if (sep <= 0) continue;
+    const first = doc.path.slice(0, sep);
+    if (!ids.has(first)) continue;
+    doc.path = `@${first}/${doc.path.slice(sep + 1)}`;
+  }
 }
 
 /** 从磁盘 JSON 重建一个 Project;任何字段不合规都抛 ModelError。 */
@@ -413,6 +461,7 @@ export function parseProject(raw: unknown): Project {
     proposals: arr(o.proposals ?? [], 'project.proposals', LIMITS.proposals).map(parseProposal),
     docs: arr(o.docs ?? [], 'project.docs', LIMITS.docs).map(parseDoc),
   };
+  migrateDocAddresses(project);
   const ids = new Set<string>();
   for (const item of [...project.steps, ...project.todos, ...project.proposals]) {
     if (ids.has(item.id)) throw new ModelError(`项目文件损坏:实体 id 重复(${item.id})`);

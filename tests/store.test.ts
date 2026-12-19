@@ -163,4 +163,31 @@ describe('ProjectStore', () => {
     await clocked.pruneAudit(30);
     expect((await clocked.readAudit(10)).map((e) => e.action)).toEqual(['new']);
   });
+
+  it('并发追加不会断链', async () => {
+    await Promise.all(
+      Array.from({ length: 40 }, (_, i) => store.appendAudit({ ts: '2026-01-01T00:00:00Z', actor: 'ai', action: `burst-${i}`, result: 'ok' })),
+    );
+    expect(await store.verifyAuditChain()).toEqual({ ok: true });
+  });
+
+  it('尾部截断或回滚会被检查点发现', async () => {
+    for (const action of ['a', 'b', 'c']) await store.appendAudit({ ts: '2026-01-01T00:00:00Z', actor: 'ai', action, result: 'ok' });
+    expect((await store.checkAuditHead()).ok).toBe(true);
+    const file = join(dataDir, 'project-hub', 'audit.jsonl');
+    const lines = (await readFile(file, 'utf8')).split('\n').filter(Boolean);
+    await writeFile(file, `${lines.slice(0, 2).join('\n')}\n`);
+    const truncated = await store.checkAuditHead();
+    expect(truncated.ok).toBe(false);
+    expect(truncated.reason).toMatch(/截断|回滚/);
+  });
+
+  it('末行残片会被截断修复,之后的链仍可校验', async () => {
+    await store.appendAudit({ ts: '2026-01-01T00:00:00Z', actor: 'ai', action: 'a', result: 'ok' });
+    const file = join(dataDir, 'project-hub', 'audit.jsonl');
+    await writeFile(file, `${await readFile(file, 'utf8')}{"ts":"torn`);
+    await store.appendAudit({ ts: '2026-01-01T00:00:01Z', actor: 'ai', action: 'b', result: 'ok' });
+    expect(await store.verifyAuditChain()).toEqual({ ok: true });
+    expect((await store.readAudit(10)).map((e) => e.action)).toEqual(['b', 'audit.torn-tail', 'a']);
+  });
 });

@@ -11,14 +11,15 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { newId, parseProject, summarize, type Project, type ProjectSummary } from './model.ts';
-import { writeJsonAtomic } from './persist.ts';
+import { writeFileAtomic, writeJsonAtomic } from './persist.ts';
 
-export type AuditActor = 'ai' | 'human' | 'harness';
+export type AuditActor = 'ai' | 'human' | 'harness' | 'system';
 
-/** 一次 Harness 执行的审计回执:时间、运行、提案、动作与结果,事后可查。 */
+/** 一次 Harness 执行的审计回执:时间、运行、Harness、提案、动作与结果,事后可查。 */
 export interface HarnessReceipt {
   at: string;
   runId: string;
+  harnessId?: string;
   proposalId?: string;
   action: string;
   result: string;
@@ -252,25 +253,89 @@ export class ProjectStore {
   async appendAudit(event: AuditEvent): Promise<void> {
     const write = this.auditQueue.catch(() => {}).then(async () => {
       await fs.mkdir(this.root, { recursive: true });
-      const prev = await this.lastAuditHash();
-      const h = auditHash(prev, event);
-      await fs.appendFile(this.auditFile, `${JSON.stringify({ ...event, prev, h })}\n`, 'utf8');
+      // 崩溃可能留下没有换行的半截行:先截掉,否则之后每条都接在空 prev 上,链永远报断。
+      const healed = await this.healAuditTail();
+      let tail = await this.auditTail();
+      if (healed) {
+        tail = await this.appendChained(
+          { ts: this.now(), actor: 'system', action: 'audit.torn-tail', detail: '审计文件末行不完整(崩溃残留),已截断', result: 'error' },
+          tail,
+        );
+      }
+      await this.appendChained(event, tail);
     });
     this.auditQueue = write.catch(() => {});
     return write;
   }
 
-  private async lastAuditHash(): Promise<string> {
+  /** 末行的「行数 + 哈希」:追加链与检查点共用,一次读盘。 */
+  private async auditTail(): Promise<{ lines: number; h: string }> {
     try {
       const raw = await fs.readFile(this.auditFile, 'utf8');
       const lines = raw.split('\n').filter((line) => line.trim());
       const last = lines[lines.length - 1];
-      if (!last) return '';
-      const parsed = JSON.parse(last) as { h?: unknown };
-      return typeof parsed.h === 'string' ? parsed.h : '';
+      let h = '';
+      if (last) {
+        try {
+          const parsed = JSON.parse(last) as { h?: unknown };
+          if (typeof parsed.h === 'string') h = parsed.h;
+        } catch {
+          h = '';
+        }
+      }
+      return { lines: lines.length, h };
     } catch {
-      return '';
+      return { lines: 0, h: '' };
     }
+  }
+
+  /** 有半截末行就截到最后一个完整行;返回是否截过。 */
+  private async healAuditTail(): Promise<boolean> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.auditFile, 'utf8');
+    } catch {
+      return false;
+    }
+    if (!raw || raw.endsWith('\n')) return false;
+    const cut = raw.lastIndexOf('\n');
+    await writeFileAtomic(this.auditFile, cut < 0 ? '' : raw.slice(0, cut + 1));
+    return true;
+  }
+
+  private async appendChained(event: AuditEvent, tail: { lines: number; h: string }): Promise<{ lines: number; h: string }> {
+    const h = auditHash(tail.h, event);
+    await fs.appendFile(this.auditFile, `${JSON.stringify({ ...event, prev: tail.h, h })}\n`, 'utf8');
+    const next = { lines: tail.lines + 1, h };
+    await this.writeAuditHead(next).catch(() => {});
+    return next;
+  }
+
+  /** 审计检查点:行数与末行哈希。事后比对可以发现截断与回滚。 */
+  private get auditHeadFile(): string {
+    return path.join(this.root, 'audit.head.json');
+  }
+
+  async writeAuditHead(tail?: { lines: number; h: string }): Promise<void> {
+    const head = tail ?? (await this.auditTail());
+    await writeJsonAtomic(this.auditHeadFile, { lines: head.lines, h: head.h, ts: this.now() });
+  }
+
+  /** 与检查点比对(必须在保留期清理之前调用)。没有检查点时视为正常。 */
+  async checkAuditHead(): Promise<{ ok: boolean; reason?: string }> {
+    let saved: { lines?: unknown; h?: unknown };
+    try {
+      saved = JSON.parse(await fs.readFile(this.auditHeadFile, 'utf8')) as { lines?: unknown; h?: unknown };
+    } catch {
+      return { ok: true };
+    }
+    if (typeof saved.lines !== 'number') return { ok: true };
+    const tail = await this.auditTail();
+    if (tail.lines < saved.lines) return { ok: false, reason: `审计行数从 ${saved.lines} 减少到 ${tail.lines}(被截断或回滚)` };
+    if (tail.lines === saved.lines && typeof saved.h === 'string' && saved.h && tail.h !== saved.h) {
+      return { ok: false, reason: '审计末行与检查点不一致(被回滚或改写)' };
+    }
+    return { ok: true };
   }
 
   /** 校验审计链;返回第一处断点(1 起的行号)。旧的无链记录按前缀跳过。 */
@@ -417,6 +482,8 @@ export class ProjectStore {
         const pruned = `${this.auditFile}.pruned`;
         await fs.writeFile(pruned, kept.length ? `${kept.join('\n')}\n` : '', 'utf8');
         await fs.rename(pruned, this.auditFile);
+        // 清理是合法缩短,检查点必须跟着走,否则下次挂载会误报截断。
+        await this.writeAuditHead().catch(() => {});
       }
     } catch {
       // 审计清理是尽力而为。

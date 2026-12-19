@@ -50,8 +50,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await svc.unmount();
-  // 子进程与后台落盘可能还没收尾;Windows 上删目录会撞 ENOTEMPTY,重试即可。
-  await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  // 被杀掉的子进程可能还短暂持有 cwd;Windows 上删目录会撞 EBUSY / ENOTEMPTY,多试几次。
+  await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 const isTerminal = (r: HarnessRun): boolean => ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(r.status);
@@ -99,8 +99,11 @@ describe('审批与执行档位', () => {
       svc.requestHarness({ harnessId: 'echo', prompt: '不该跑', projectId: project.id, proposalId }, 'ai'),
     ).rejects.toThrow(/人类在「项目」面板批准/);
     expect(svc.harnessStatus()).toEqual([]);
-    const activity = (await svc.activity(project.id, 50)) as Array<{ action: string }>;
-    expect(activity.some((e) => e.action === 'harness.request')).toBe(false);
+    // 拒绝本身要留痕:审计里只有 result=denied 的 harness.request,没有创建任何运行。
+    const activity = (await svc.activity(project.id, 50)) as Array<{ action: string; result: string }>;
+    const requests = activity.filter((e) => e.action === 'harness.request');
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every((e) => e.result === 'denied')).toBe(true);
   });
 
   it('已批准提案 + require-approval:仍进人类审批门,结束后写回执', async () => {
@@ -143,7 +146,7 @@ describe('审批与执行档位', () => {
   it('待审运行的事件文本与 delegate.state 都披露命令与 cwd', async () => {
     const host = new FakeHost();
     await svc.mount(host);
-    const run = await svc.requestHarness({ harnessId: 'echo', prompt: 'x' }, 'ai');
+    const run = await svc.requestHarness({ harnessId: 'echo', prompt: 'x' }, 'human');
     expect(run.status).toBe('pending-approval');
     expect(run.environment?.command).toBe(process.execPath);
     expect(run.environment?.cwd?.toLowerCase()).toBe(managed.toLowerCase());
@@ -203,5 +206,102 @@ describe('审批与执行档位', () => {
         'human',
       ),
     ).rejects.toThrow(/自我进化/);
+  });
+
+  it('AI 不带提案:require-approval 下被拒并留痕,即使关闭逐次审批也不放行', async () => {
+    const { project } = await makeProjectWithProposal('approved');
+    await expect(svc.requestHarness({ harnessId: 'echo', prompt: 'x', projectId: project.id }, 'ai')).rejects.toMatchObject({
+      code: 'PROJECT_PROPOSAL_REQUIRED',
+    });
+    ctx.cfg.harnessRequireApproval = false;
+    await expect(svc.requestHarness({ harnessId: 'echo', prompt: 'x', projectId: project.id }, 'ai')).rejects.toMatchObject({
+      code: 'PROJECT_PROPOSAL_REQUIRED',
+    });
+    const events = (await svc.activity(project.id, 50)) as Array<{ action: string; result: string }>;
+    expect(events.some((e) => e.action === 'harness.request' && e.result === 'denied')).toBe(true);
+    // 人类不受提案闸门约束;审批关掉后直接运行。
+    const human = await svc.requestHarness({ harnessId: 'echo', prompt: 'x', projectId: project.id }, 'human');
+    expect(human.status).toBe('running');
+    await waitFor(() => svc.harnessStatus(human.id) as HarnessRun, isTerminal);
+  });
+
+  it('cognition 通道同样受提案闸门约束', async () => {
+    const { project } = await makeProjectWithProposal('review');
+    await expect(svc.requestHarness({ harnessId: 'cognition', prompt: 'x', projectId: project.id }, 'ai')).rejects.toMatchObject({
+      code: 'PROJECT_PROPOSAL_REQUIRED',
+    });
+  });
+
+  it('未知 executionMode 按 require-approval 处理(fail closed)', async () => {
+    ctx.cfg.executionMode = 'yolo' as never;
+    await expect(svc.requestHarness({ harnessId: 'echo', prompt: 'x' }, 'ai')).rejects.toMatchObject({ code: 'PROJECT_PROPOSAL_REQUIRED' });
+  });
+
+  it('self-review:AI 不带提案也能执行,恰好一条 started,回执带 harnessId', async () => {
+    ctx.cfg.executionMode = 'self-review';
+    const run = await svc.requestHarness({ harnessId: 'echo', prompt: 'x' }, 'ai');
+    expect(run.status).toBe('running');
+    const done = await waitFor(() => svc.harnessStatus(run.id) as HarnessRun, isTerminal);
+    expect(done.status).toBe('succeeded');
+    const receipts = await waitFor(() => receiptsOf(run.id), (rs) => rs.some((r) => r.result === done.status));
+    expect(receipts.filter((r) => r.result === 'started')).toHaveLength(1);
+    expect(receipts.every((r) => r.harnessId === 'echo')).toBe(true);
+  });
+
+  it('失败的运行也写终态回执,审计 result 为 error', async () => {
+    ctx.cfg.harnesses = [{ ...echoHarness(), id: 'boom', args: ['-e', 'process.exit(3)'] }];
+    ctx.cfg.executionMode = 'self-review';
+    const run = await svc.requestHarness({ harnessId: 'boom', prompt: 'x' }, 'ai');
+    const done = await waitFor(() => svc.harnessStatus(run.id) as HarnessRun, isTerminal);
+    expect(done.status).toBe('failed');
+    // 回执是异步落盘的:等到它出现再断言,不赌时序。
+    const events = await waitFor(
+      async () => (await svc.activity(undefined, 200)) as Array<{ action: string; receipt?: HarnessReceipt; result: string }>,
+      (list) => list.some((e) => e.action === 'harness.receipt' && e.receipt?.runId === run.id && e.receipt.result === 'failed'),
+    );
+    const terminal = events.find((e) => e.action === 'harness.receipt' && e.receipt?.runId === run.id && e.receipt.result === 'failed');
+    expect(terminal).toBeTruthy();
+    expect(terminal!.result).toBe('error');
+  });
+
+  it('停机时的 interrupted 回执在 unmount 返回前已落盘', async () => {
+    ctx.cfg.harnesses = [{ ...echoHarness(), id: 'slow', args: ['-e', 'setTimeout(() => {}, 10000)'] }];
+    ctx.cfg.executionMode = 'self-review';
+    await svc.mount(new FakeHost());
+    const run = await svc.requestHarness({ harnessId: 'slow', prompt: 'x' }, 'ai');
+    await svc.unmount();
+    const events = (await svc.activity(undefined, 200)) as Array<{ action: string; receipt?: HarnessReceipt }>;
+    expect(events.some((e) => e.action === 'harness.receipt' && e.receipt?.runId === run.id && e.receipt.result === 'interrupted')).toBe(true);
+  });
+
+  it('配置里直接写入的自我进化条目不会被列出或运行', async () => {
+    ctx.cfg.harnesses = [{ ...echoHarness(), id: 'evo', command: 'node', args: ['C:/x/cortico-world-self-evolution/index.js'] }];
+    expect(svc.listHarnesses().some((h) => h.id === 'evo')).toBe(false);
+    await expect(svc.requestHarness({ harnessId: 'evo', prompt: 'x' }, 'human')).rejects.toThrow(/白名单/);
+  });
+
+  it('待审期间条目被改:批准被拒,运行标 failed', async () => {
+    const { project, proposalId } = await makeProjectWithProposal('approved');
+    const run = await svc.requestHarness({ harnessId: 'echo', prompt: 'x', projectId: project.id, proposalId }, 'ai');
+    ctx.cfg.harnesses = [{ ...echoHarness(), args: ['-e', 'process.exit(0)'] }];
+    await expect(svc.approveHarness(run.id, 'human')).rejects.toThrow(/披露不一致|被修改/);
+    expect((svc.harnessStatus(run.id) as HarnessRun).status).toBe('failed');
+  });
+
+  it('已批准提案对 AI 冻结:正文与状态被拒,只能改 metrics', async () => {
+    const { project, proposalId } = await makeProjectWithProposal('approved');
+    await expect(svc.updateProposal(project.id, proposalId, { body: '改写' }, 'ai')).rejects.toThrow(/只能由人类修改/);
+    await expect(svc.updateProposal(project.id, proposalId, { status: 'review' }, 'ai')).rejects.toThrow(/只能由人类修改/);
+    const updated = await svc.updateProposal(project.id, proposalId, { metrics: '错误数 3 → 1' }, 'ai');
+    expect(updated.proposals.find((p) => p.id === proposalId)?.metrics).toBe('错误数 3 → 1');
+  });
+
+  it('导入不带入人类的审批:approved 提案回到 review 且没有决策记录', async () => {
+    const { project, proposalId } = await makeProjectWithProposal('approved');
+    await svc.exportProject(project.id, undefined, 'human');
+    const imported = await svc.importProject(project.id, '.project-hub/export.json', 'human');
+    const proposal = imported.proposals.find((p) => p.id === proposalId)!;
+    expect(proposal.status).toBe('review');
+    expect(proposal.decisions).toEqual([]);
   });
 });
