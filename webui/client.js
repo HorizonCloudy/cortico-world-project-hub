@@ -3348,7 +3348,7 @@ function mountSettings(ctx) {
 // ---------------------------------------------------------------------------
 
 const BP_SVG = 'http://www.w3.org/2000/svg';
-const BP_KINDS = ['start', 'text', 'document', 'analysis', 'task', 'proposal', 'harness', 'output'];
+const BP_KINDS = ['start', 'text', 'document', 'analysis', 'task', 'proposal', 'harness', 'gate', 'skill', 'assemble', 'module', 'output'];
 const BP_NODE_W = 168;
 const BP_PORT_Y = 28;
 
@@ -3370,6 +3370,10 @@ function mountBlueprint(ctx) {
     task: L('任务', 'Task'),
     proposal: L('提案', 'Proposal'),
     harness: L('Harness', 'Harness'),
+    gate: L('人类审批', 'Human approval'),
+    skill: L('技能', 'Skill'),
+    assemble: L('拼接提示词', 'Assemble prompt'),
+    module: L('模块', 'Module'),
     output: L('输出', 'Output'),
   })[kind] || kind;
   const statusLabel = (value) => ({
@@ -3396,6 +3400,7 @@ function mountBlueprint(ctx) {
   let linking = null;
   let tempPath = null;
   let hoverPort = null;
+  let waypoint = null;
   let pollTimer = null;
   const nodeEls = new Map();
   const edgeEls = new Map();
@@ -3551,6 +3556,11 @@ function mountBlueprint(ctx) {
     if (ok) toast(ctx, L('已请求停止', 'Stop requested'), 'plain');
   }
 
+  async function approveRun(runId) {
+    const ok = await invoke('approve', runId);
+    if (ok) toast(ctx, L('已批准', 'Approved'), 'plain');
+  }
+
   // ---- 轮询:只在面板还挂着时继续,不留下裸定时器 ----
   function stopPoll() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
@@ -3660,10 +3670,13 @@ function mountBlueprint(ctx) {
     const dom = h(ui, 'div', 'ph-bp__node');
     dom.dataset.id = node.id;
     dom.dataset.type = node.type;
+    if (node.mode === 'muted') dom.classList.add('is-muted');
+    if (node.mode === 'bypass') dom.classList.add('is-bypass');
     dom.style.left = `${node.x}px`;
     dom.style.top = `${node.y}px`;
     const head = h(ui, 'div', 'ph-bp__head');
     head.append(h(ui, 'span', 'ph-bp__dot'), h(ui, 'span', 'ph-bp__title', kindLabel(node.type)));
+    if (node.mode === 'muted' || node.mode === 'bypass') head.append(h(ui, 'span', 'ph-bp__tag', node.mode === 'muted' ? L('静音', 'muted') : L('旁路', 'bypass')));
     const del = h(ui, 'button', 'ph-bp__del', '×');
     del.type = 'button';
     del.setAttribute('aria-label', L('删除节点', 'Delete node'));
@@ -3677,6 +3690,11 @@ function mountBlueprint(ctx) {
     return dom;
   }
 
+  function edgePath(x1, y1, x2, y2) {
+    const dx = Math.max(30, Math.min(140, Math.abs(x2 - x1) * 0.6));
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  }
+
   function updateEdge(edge) {
     const from = byId(edge.from);
     const to = byId(edge.to);
@@ -3686,8 +3704,27 @@ function mountBlueprint(ctx) {
     const y1 = from.y + BP_PORT_Y;
     const x2 = to.x;
     const y2 = to.y + BP_PORT_Y;
-    const dx = Math.max(30, Math.min(140, Math.abs(x2 - x1) * 0.6));
-    path.setAttribute('d', `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+    path.setAttribute('d', edge.via ? `${edgePath(x1, y1, edge.via.x, edge.via.y)} ${edgePath(edge.via.x, edge.via.y, x2, y2)}` : edgePath(x1, y1, x2, y2));
+  }
+
+  let waypointEl = null;
+
+  /** 选中连线时给它一个拐点手柄:拖动即拉出拐点,双击去掉。 */
+  function renderWaypoint() {
+    if (waypointEl) { waypointEl.remove(); waypointEl = null; }
+    if (!selected || selected.kind !== 'edge') return;
+    const edge = graph.edges.find((item) => edgeKey(item) === selected.id);
+    const from = edge && byId(edge.from);
+    const to = edge && byId(edge.to);
+    if (!edge || !from || !to) return;
+    const mid = edge.via ?? { x: (from.x + BP_NODE_W + to.x) / 2, y: (from.y + to.y) / 2 + BP_PORT_Y };
+    const handle = doc.createElementNS(BP_SVG, 'circle');
+    handle.setAttribute('cx', mid.x);
+    handle.setAttribute('cy', mid.y);
+    handle.setAttribute('r', 6);
+    handle.setAttribute('class', 'ph-bp__waypoint');
+    edgeLayer.append(handle);
+    waypointEl = handle;
   }
 
   function updateEdgesFor(nodeId) {
@@ -3732,6 +3769,7 @@ function mountBlueprint(ctx) {
   function syncSelection() {
     for (const [id, dom] of nodeEls) dom.classList.toggle('is-selected', !!selected && selected.kind === 'node' && selected.id === id);
     for (const [id, path] of edgeEls) path.classList.toggle('is-selected', !!selected && selected.kind === 'edge' && selected.id === id);
+    renderWaypoint();
   }
 
   // ---- 布局与 JSON(编辑格式与执行格式分开,导入导出在同一个窗口) ----
@@ -3878,7 +3916,7 @@ function mountBlueprint(ctx) {
         button(ctx, L('执行顺序', 'Execution order'), 'ph-btn ph-btn--outline ph-btn--sm', () => showJson(L('执行顺序', 'Execution order'), executionOrder())),
         button(ctx, L('导入…', 'Import…'), 'ph-btn ph-btn--outline ph-btn--sm', openImport),
       );
-      side.append(row, codeHost);
+      side.append(row, codeHost, renderModuleLibrary());
       return;
     }
     if (selected.kind === 'edge') {
@@ -3906,6 +3944,68 @@ function mountBlueprint(ctx) {
       stats();
     });
     side.append(field(ui, L('类型', 'Kind'), typeSelect), field(ui, L('参数', 'Parameter'), valueInput));
+    const modeSelect = selectInput(ui, [
+      { value: 'normal', label: L('正常', 'Normal') },
+      { value: 'muted', label: L('静音(跳过)', 'Muted (skip)') },
+      { value: 'bypass', label: L('旁路(直通)', 'Bypass (pass through)') },
+    ], node.mode || 'normal', '', (value) => {
+      if (value === 'normal') delete node.mode;
+      else node.mode = value;
+      dirty = true;
+      render();
+    });
+    side.append(field(ui, L('模式', 'Mode'), modeSelect));
+    if (node.type === 'skill') {
+      const category = textInput(ui, node.category || '', L('分类,例如:测试、审查', 'Category, e.g. test, review'), '');
+      category.addEventListener('input', () => { node.category = category.value; dirty = true; });
+      const picksWrap = h(ui, 'div', 'ph-bp__picks');
+      const paintPicks = () => {
+        picksWrap.replaceChildren();
+        const list = node.picks || [];
+        if (!list.length) picksWrap.append(h(ui, 'span', 'ph-placeholder', L('还没有选模块', 'No modules picked')));
+        list.forEach((pick, index) => {
+          const module = (graph.modules || []).find((item) => item.id === pick);
+          const chip = h(ui, 'span', 'ph-bp__pick', `${index + 1}. ${module ? module.name : pick}`);
+          const clear = h(ui, 'button', 'ph-bp__pickx', '×');
+          clear.type = 'button';
+          clear.setAttribute('aria-label', L('移除', 'Remove'));
+          clear.addEventListener('click', () => {
+            node.picks = (node.picks || []).filter((item) => item !== pick);
+            dirty = true;
+            paintPicks();
+          });
+          chip.append(clear);
+          picksWrap.append(chip);
+        });
+      };
+      const picker = selectInput(ui, [{ value: '', label: L('加入模块…', 'Add a module…') }, ...(graph.modules || []).map((module) => ({ value: module.id, label: `${module.name}(${module.version})` }))], '', '', (value) => {
+        if (!value) return;
+        node.picks = [...(node.picks || []), value];
+        dirty = true;
+        paintPicks();
+        picker.value = '';
+      });
+      paintPicks();
+      side.append(field(ui, L('分类', 'Category'), category), field(ui, L('模板(按加入顺序拼接)', 'Templates (joined in order)'), picksWrap), picker);
+    }
+    if (node.type === 'module') {
+      const options = [
+        { value: '', label: (graph.modules || []).length ? L('选择模块…', 'Pick a module…') : L('还没有模块', 'No modules yet') },
+        ...(graph.modules || []).map((module) => ({ value: module.id, label: `${module.name}(${module.version})` })),
+      ];
+      side.append(field(ui, L('模块', 'Module'), selectInput(ui, options, node.moduleId || '', '', (value) => {
+        node.moduleId = value || undefined;
+        dirty = true;
+        render();
+      })));
+    }
+    if (node.type === 'assemble') {
+      side.append(h(ui, 'p', 'ph-placeholder', L('拼接节点把上游全部输出按执行顺序合并,并写进运行输出。', 'The assemble node merges every upstream output in execution order and adds it to the run output.')));
+    }
+    if (node.type === 'gate') {
+      side.append(h(ui, 'p', 'ph-placeholder', L('运行到这里会暂停,等你在运行栏点「批准并继续」。', 'The run pauses here until you press Approve in the run strip below.')));
+    }
+    side.append(button(ctx, L('把该节点及其下游构建成模块', 'Build this node and its downstream into a module'), 'ph-btn ph-btn--outline ph-btn--sm', () => buildModuleFromSelection()));
     if (node.type === 'harness') {
       const options = choices.harnesses.length ? choices.harnesses.map((item) => ({ value: item.id, label: item.label })) : [{ value: '', label: L('还没有登记 Harness', 'No harness registered') }];
       side.append(field(ui, 'Harness', selectInput(ui, options, node.harnessId || '', '', (value) => { node.harnessId = value || undefined; dirty = true; render(); })));
@@ -3917,6 +4017,96 @@ function mountBlueprint(ctx) {
     const pos = h(ui, 'div', 'ph-bp__kv');
     pos.append(h(ui, 'span', null, L('位置', 'Position')), h(ui, 'span', 'ph-mono', `${Math.round(node.x)}, ${Math.round(node.y)}`));
     side.append(pos, button(ctx, L('删除节点', 'Delete node'), 'ph-btn ph-btn--sm ph-btn--danger', () => deleteNode(node.id)));
+  }
+
+  // ---- 模块库与自构建 ----
+  /** 自构建:把选中节点及其下游闭包快照成模块(自动补一个输出节点收口)。 */
+  function buildModuleFromSelection() {
+    if (!selected || selected.kind !== 'node') {
+      toast(ctx, L('先选中一个节点', 'Select a node first'), 'plain');
+      return;
+    }
+    const root = byId(selected.id);
+    const keep = new Set();
+    const stack = [selected.id];
+    while (stack.length) {
+      const id = stack.pop();
+      if (keep.has(id)) continue;
+      keep.add(id);
+      for (const edge of graph.edges) if (edge.from === id) stack.push(edge.to);
+    }
+    const nodes = graph.nodes.filter((node) => keep.has(node.id)).map((node) => ({ ...node }));
+    const edges = graph.edges.filter((edge) => keep.has(edge.from) && keep.has(edge.to)).map((edge) => ({ ...edge }));
+    // 收口:每个没有下游的节点接一个输出节点,模块的产物就是它们。
+    const sinks = nodes.filter((node) => !edges.some((edge) => edge.from === node.id)).map((node) => node.id);
+    const exit = { id: `out_${Date.now().toString(36)}`, type: 'output', x: 0, y: 0, value: '' };
+    nodes.push(exit);
+    for (const id of sinks) edges.push({ from: id, to: exit.id });
+    const module = {
+      id: `m${Date.now().toString(36)}`,
+      name: `${kindLabel(root ? root.type : 'text')} 模块`,
+      version: 'v1',
+      category: L('自构建', 'built'),
+      text: '',
+      params: [],
+      builtFrom: { nodes, edges },
+    };
+    graph.modules = [...(graph.modules || []), module];
+    dirty = true;
+    render();
+    toast(ctx, L(`已构建模块:${module.name}`, `Module built: ${module.name}`), 'plain');
+  }
+
+  function renderModuleLibrary() {
+    const wrap = h(ui, 'div', 'ph-bp__lib');
+    wrap.append(h(ui, 'h3', 'ph-bp__side-title', L('模块库', 'Module library')));
+    const modules = graph.modules || [];
+    if (!modules.length) wrap.append(h(ui, 'p', 'ph-placeholder', L('还没有模块。选中节点后可以「构建成模块」。', 'No modules yet. Select a node to build one.')));
+    for (const module of modules) {
+      const row = h(ui, 'div', 'ph-bp__librow');
+      row.append(h(ui, 'span', 'ph-bp__libname', `${module.name} · ${module.version}`), h(ui, 'span', 'ph-bp__tiny', module.builtFrom ? L('自构建', 'built') : module.category || ''));
+      const del = h(ui, 'button', 'ph-btn ph-btn--ghost ph-btn--sm', L('删除', 'Delete'));
+      del.type = 'button';
+      del.addEventListener('click', () => {
+        const used = graph.nodes.some((node) => node.moduleId === module.id || (node.picks || []).includes(module.id));
+        if (used) { toast(ctx, L('还有节点在用它,先移除引用', 'Still referenced by nodes'), 'plain'); return; }
+        graph.modules = (graph.modules || []).filter((item) => item.id !== module.id);
+        dirty = true;
+        render();
+      });
+      row.append(del);
+      wrap.append(row);
+    }
+    const name = textInput(ui, '', L('模块名', 'Module name'), '');
+    const version = selectInput(ui, [{ value: 'v1', label: 'V1' }, { value: 'v2', label: 'V2' }], 'v1', '', null);
+    const category = textInput(ui, '', L('分类', 'Category'), '');
+    const params = textInput(ui, '', L('参数(逗号分隔,仅 V2)', 'Params (comma separated, V2 only)'), '');
+    const text = h(ui, 'textarea', 'ph-textarea');
+    text.rows = 3;
+    text.placeholder = L('这类事以后怎么做…(V2 用 {{参数}} 占位)', 'How to do this next time… (V2 uses {{param}})');
+    const err = h(ui, 'div', 'ph-bp__err');
+    const add = button(ctx, L('加入模块库', 'Add module'), 'ph-btn ph-btn--outline ph-btn--sm', () => {
+      err.textContent = '';
+      const list = params.value.split(',').map((item) => item.trim()).filter(Boolean);
+      const entry = {
+        id: `m${Date.now().toString(36)}`,
+        name: name.value.trim() || L('未命名', 'Untitled'),
+        version: version.value,
+        category: category.value.trim(),
+        text: text.value.trim(),
+        params: version.value === 'v2' ? list : [],
+      };
+      if (version.value === 'v2') {
+        if (!entry.params.length) { err.textContent = L('V2 至少要一个参数', 'V2 needs at least one parameter'); return; }
+        const missing = entry.params.find((param) => !entry.text.includes(`{{${param}}}`));
+        if (missing) { err.textContent = L(`正文没有用到 {{${missing}}}`, `Body does not use {{${missing}}}`); return; }
+      }
+      graph.modules = [...(graph.modules || []), entry];
+      dirty = true;
+      render();
+    });
+    wrap.append(name, version, category, params, text, err, add);
+    return wrap;
   }
 
   // ---- 运行状态 ----
@@ -3933,6 +4123,11 @@ function mountBlueprint(ctx) {
       const tone = status.status === 'succeeded' ? 'ok' : status.status === 'failed' ? 'bad' : status.status === 'waiting' ? 'warn' : 'neutral';
       head.append(badge(ui, statusLabel(status.status), tone));
       head.append(h(ui, 'span', 'ph-mono ph-bp__tiny', `${status.id} · ${L('版本', 'rev')} ${status.revision}${status.delegated ? ` · ${status.delegated}` : ''}`));
+      if (status.current) head.append(h(ui, 'span', 'ph-bp__tiny', `${L('当前', 'at')} ${status.current} · ${L('完成', 'done')} ${(status.completed || []).length}`));
+      const waiting = status.current ? byId(status.current) : null;
+      if (status.status === 'waiting' && waiting && waiting.type === 'gate') {
+        head.append(button(ctx, L('批准并继续', 'Approve and continue'), 'ph-btn ph-btn--primary ph-btn--sm', () => void approveRun(status.id)));
+      }
     } else {
       head.append(h(ui, 'span', 'ph-copy', L('还没有运行记录。', 'No runs yet.')));
     }
@@ -3993,6 +4188,7 @@ function mountBlueprint(ctx) {
     const dom = nodeEls.get(node.id);
     if (dom) { dom.style.left = `${node.x}px`; dom.style.top = `${node.y}px`; }
     updateEdgesFor(node.id);
+    renderWaypoint();
     dirty = true;
     stats();
   }
@@ -4000,6 +4196,16 @@ function mountBlueprint(ctx) {
   function startPan(event) {
     pan = { sx: event.clientX, sy: event.clientY, ox: view.x, oy: view.y };
     canvas.classList.add('is-panning');
+  }
+
+  function moveWaypoint(event) {
+    if (!selected || selected.kind !== 'edge') return;
+    const edge = graph.edges.find((item) => edgeKey(item) === selected.id);
+    if (!edge) return;
+    edge.via = toWorld(event.clientX, event.clientY);
+    dirty = true;
+    updateEdge(edge);
+    renderWaypoint();
   }
 
   function movePan(event) {
@@ -4093,10 +4299,23 @@ function mountBlueprint(ctx) {
   });
 
   edgeLayer.addEventListener('pointerdown', (event) => {
+    const handle = closestOf(event.target, '.ph-bp__waypoint');
+    if (handle) { event.stopPropagation(); waypoint = {}; return; }
     const path = closestOf(event.target, '.ph-bp__edge');
     if (!path || !path.dataset.id) return;
     event.stopPropagation();
     select({ kind: 'edge', id: path.dataset.id });
+  });
+
+  /** 双击拐点手柄:去掉拐点,连线回到直的。 */
+  edgeLayer.addEventListener('dblclick', (event) => {
+    if (!closestOf(event.target, '.ph-bp__waypoint') || !selected || selected.kind !== 'edge') return;
+    const edge = graph.edges.find((item) => edgeKey(item) === selected.id);
+    if (!edge) return;
+    delete edge.via;
+    dirty = true;
+    updateEdge(edge);
+    renderWaypoint();
   });
 
   canvas.addEventListener('pointerdown', (event) => {
@@ -4110,12 +4329,14 @@ function mountBlueprint(ctx) {
     if (drag) moveDrag(event);
     else if (pan) movePan(event);
     else if (linking) moveLinking(event);
+    else if (waypoint) moveWaypoint(event);
   });
 
   window.addEventListener('pointerup', (event) => {
     if (drag) drag = null;
     else if (pan) { pan = null; canvas.classList.remove('is-panning'); }
     else if (linking) endLinking(event);
+    else if (waypoint) waypoint = null;
   });
 
   canvas.addEventListener('wheel', (event) => {
