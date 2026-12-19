@@ -192,6 +192,19 @@ function makeText(zh) {
     exportDone: pickOne('已导出', 'Exported'),
     importDone: pickOne('已导入', 'Imported'),
     saveProject: pickOne('保存项目信息', 'Save project'),
+    projectDirs: pickOne('目录', 'Folders'),
+    projectDirsDesc: pickOne('添加与移除立即生效。主目录不可移除;附加目录须位于某个纳管目录内,其中的文档以「@<目录 id>/」开头寻址。', 'Adding and removing apply at once. The main folder cannot be removed; extra folders must sit inside a managed folder, and their documents are addressed as "@<folder id>/…".'),
+    mainDirBadge: pickOne('主目录 · 不可移除', 'Main folder · cannot be removed'),
+    dirPathLabel: pickOne('目录路径', 'Folder path'),
+    dirPathPh: pickOne('目录的绝对路径', 'Absolute folder path'),
+    pickFolder: pickOne('选择目录', 'Choose folder'),
+    dirLabelOptional: pickOne('标签(可选)', 'Label (optional)'),
+    dirLabelPh: pickOne('例如:资料、设计稿', 'For example: Research'),
+    dirAddHint: pickOne('目录必须已存在,且位于某个纳管目录内;登记不会移动或修改原文件夹。', 'The folder must already exist inside a managed folder; registering it does not move or change it.'),
+    dirNeedPath: pickOne('请先填写或选择目录路径。', 'Enter or choose a folder path first.'),
+    dirAdded: pickOne('已添加目录', 'Folder added'),
+    dirRemoved: pickOne('已移除目录', 'Folder removed'),
+    confirmRemoveProjectDir: (label, path) => zh ? `移除目录「${label}」(${path})?该目录下已登记的文档会一并取消跟踪。文件夹本身不会被删除。` : `Remove the folder “${label}” (${path})? Documents registered under it stop being tracked. The folder itself is not deleted.`,
     routeTitle: pickOne('执行路线', 'Execution route'),
     routeHint: pickOne('点一步，看它下面的任务', 'Pick a step to see its tasks'),
     routeProgress: (done, total, pct) => zh ? `${done}/${total} 已完成 · ${pct}%` : `${done}/${total} done · ${pct}%`,
@@ -287,10 +300,25 @@ function makeText(zh) {
     approveRun: pickOne('批准并运行', 'Approve & run'),
     denyRun: pickOne('拒绝', 'Deny'),
     cancelRun: pickOne('取消', 'Cancel'),
-    confirmApprove: (id) => zh ? `批准并启动委派 ${id}？命令会以配置的工作目录和受限环境变量运行。` : `Approve and start ${id}? It runs with the configured working directory and restricted environment.`,
+    // 如实表述:本 World 只决定启动什么、从哪里启动;被委派 Harness 自身的权限管不住。
+    confirmApprove: (id) => zh ? `批准并启动委派 ${id}？命令会从配置的工作目录启动,只传入允许的环境变量;但被委派 Harness 能做什么取决于它自己的运行环境,本 World 管不住,工作目录只是起点。` : `Approve and start ${id}? The command starts in the configured working directory with only the allowed environment variables; but what the delegated harness can do depends on its own runtime, which this World cannot confine. The working directory is only a starting point.`,
     confirmDeny: (id) => zh ? `拒绝委派 ${id}？` : `Deny delegation ${id}?`,
     noPending: pickOne('没有待审批的委派。', 'No delegations waiting for approval.'),
     approveGateHint: pickOne('批准后开始计时；输出上限 256 KB。', 'The timer starts on approval; output is capped at 256 KB.'),
+    envTitle: pickOne('运行环境', 'Run environment'),
+    envVarsLabel: pickOne('允许传入的环境变量', 'Environment variables passed in'),
+    envNone: pickOne('无额外变量', 'No extra variables'),
+    outputCap: pickOne('输出上限', 'Output cap'),
+    envUnresolved: pickOne('(未解析)', '(unresolved)'),
+    envCopy: pickOne('复制', 'Copy'),
+    envCopied: pickOne('已复制命令', 'Command copied'),
+    envCopyFail: pickOne('复制失败,请手动选中命令后复制。', 'Could not copy. Select the command and copy it manually.'),
+    envFactShell: pickOne('不经过 shell,直接启动上面的命令', 'Starts the command above without a shell'),
+    envFactCwd: pickOne('工作目录只是起点:权限取决于被委派 Harness 自身的运行环境', 'The working directory is only a starting point; permissions depend on the delegated harness and its own runtime'),
+    envFactLimits: (timeout) => zh ? `超时 ${timeout},运行中可以取消` : `Times out after ${timeout}; can be cancelled while running`,
+    approveGateHintFor: (cap) => zh ? `批准后开始计时;输出上限 ${cap}。` : `The timer starts on approval; output is capped at ${cap}.`,
+    selfReviewBanner: pickOne('自我审核档位:Agent 自行审核后执行,不经过这里批准;每一笔都写审计回执', 'Self-review mode: the agent reviews and runs on its own without approval here; every run writes an audit receipt'),
+    selfReviewTag: pickOne('自我审核', 'Self-reviewed'),
     harnesses: pickOne('Harness 白名单', 'Harness allowlist'),
     harnessDesc: pickOne('只有登记过的命令可以接收委派。', 'Only registered commands can receive delegations.'),
     harnessEmpty: pickOne('还没有配置 Harness。到「设置与安全」添加。', 'No harness configured yet. Add one in Settings & Safety.'),
@@ -358,6 +386,7 @@ function makeText(zh) {
       allowOverwrite: pickOne('允许覆盖已有文档', 'Allow overwriting documents'),
       allowSoftDelete: pickOne('允许软删除文档', 'Allow soft deleting documents'),
       harnessRequireApproval: pickOne('Harness 需要批准', 'Harness needs approval'),
+      executionMode: pickOne('执行档位', 'Execution mode'),
       harnessTimeoutMs: pickOne('Harness 默认超时', 'Harness default timeout'),
       harnessMaxOutputBytes: pickOne('Harness 输出上限', 'Harness output cap'),
       auditRetentionDays: pickOne('审计保留', 'Audit retention'),
@@ -370,9 +399,16 @@ function makeText(zh) {
       allowOverwrite: pickOne('覆盖前自动备份', 'Backs up before overwriting'),
       allowSoftDelete: pickOne('删除只进回收站', 'Deletes go to the trash'),
       harnessRequireApproval: pickOne('关掉后 AI 可直接运行', 'Off means AI can run directly'),
+      executionMode: pickOne('自我审核档位下,Agent 会在没有人类批准的情况下启动白名单里的外部命令。', 'In self-review mode the agent starts allowlisted external commands without human approval.'),
       harnessTimeoutMs: pickOne('超时后强制结束', 'Terminates on timeout'),
       harnessMaxOutputBytes: pickOne('超出部分写入日志', 'Extra output goes to the log'),
       auditRetentionDays: pickOne('超期记录自动清理', 'Older entries are cleaned up'),
+    },
+    /** 枚举型配置项的选项:顺序与 ENUM_VALUES 一致,第一项即默认档。 */
+    configOptions: {
+      executionMode: zh
+        ? [{ value: 'require-approval', label: '需要批准(默认)' }, { value: 'self-review', label: '自我审核' }]
+        : [{ value: 'require-approval', label: 'Require approval (default)' }, { value: 'self-review', label: 'Self-review' }],
     },
     configUnits: {
       docWatchIntervalSec: pickOne('秒', 's'),
@@ -392,6 +428,16 @@ function makeText(zh) {
     openTrash: pickOne('打开回收站', 'Open trash'),
     auditRetain: (days) => zh ? `保留 ${days} 天` : `Kept ${days} days`,
     auditEmpty: pickOne('还没有审计记录。', 'No audit entries yet.'),
+    auditDenied: pickOne('已拒绝', 'denied'),
+    auditError: pickOne('出错', 'error'),
+    receiptRun: pickOne('运行', 'run'),
+    receiptProposal: pickOne('提案', 'proposal'),
+    receiptStarted: (self) => (self ? pickOne('开始(自我审核)', 'started (self-reviewed)') : pickOne('开始', 'started')),
+    receiptEnded: (status, self) => (zh ? `结束(${status}${self ? ',自我审核' : ''})` : `ended (${status.charAt(0).toLowerCase()}${status.slice(1)}${self ? ', self-reviewed' : ''})`),
+    selfReviewOn: pickOne('自我审核档位已开启', 'Self-review mode is on'),
+    selfReviewBannerDesc: pickOne('Agent 可在没有人类批准的情况下启动白名单里的外部命令;它们不受纳管目录限制,事后凭审计回执追查。', 'The agent can start allowlisted external commands without human approval; they are not confined to managed folders and are traced afterwards by audit receipts.'),
+    modeWarning: pickOne('自我审核档位下,Agent 会在没有人类批准的情况下启动白名单里的外部命令,只能事后凭审计回执追查。', 'In self-review mode the agent starts allowlisted external commands without human approval; they can only be traced afterwards through audit receipts.'),
+    harnessHintSelfReview: pickOne('自我审核档位已开启:外部运行不需要你批准,每一笔都写审计回执。', 'Self-review mode is on: external runs do not need your approval, and every run writes an audit receipt.'),
     footerLock: pickOne('Harness 白名单与纳管目录只由你在面板中修改。', 'Only you can change harness allowlists and managed folders from the panel.'),
     configPath: 'worlds.project-hub',
     auditVerbs: {
@@ -416,8 +462,12 @@ function makeText(zh) {
       'harness.request': pickOne('请求运行 Harness', 'requested harness run'),
       'harness.approve': pickOne('批准了 Harness', 'approved harness run'),
       'harness.deny': pickOne('拒绝了 Harness', 'denied harness run'),
+      'harness.receipt': pickOne('记下 Harness 执行回执', 'recorded a harness execution receipt'),
       'managedDir.add': pickOne('添加了纳管目录', 'added managed folder'),
       'managedDir.remove': pickOne('移除了纳管目录', 'removed managed folder'),
+      'project.directory.add': pickOne('添加了项目目录', 'added project folder'),
+      'project.directory.remove': pickOne('移除了项目目录', 'removed project folder'),
+      'audit.broken': pickOne('检测到审计链断点', 'detected a broken audit chain'),
     },
   };
   return t;
@@ -428,6 +478,138 @@ const boolKeys = (config) => Object.keys(config || {}).filter((key) => typeof co
 const numberKeys = (config) => Object.keys(config || {}).filter((key) => typeof config[key] === 'number');
 const WARN_KEYS = new Set(['allowOverwrite', 'allowSoftDelete', 'harnessRequireApproval']);
 const RESTART_KEYS = new Set(['docWatchIntervalSec']);
+
+/**
+ * 枚举型配置项:类型推不出来的字符串键在这里登记,取值顺序即选项顺序,第一项是默认档。
+ * 缺失或未知的取值回落到默认档,与服务端 fail-closed 的回落一致。
+ */
+const ENUM_VALUES = { executionMode: ['require-approval', 'self-review'] };
+const ENUM_KEYS = new Set(Object.keys(ENUM_VALUES));
+/** 选了这些取值会降低安全性:行首亮琥珀点,并在该行下方展开一行警示。 */
+const RISKY_VALUES = { executionMode: new Set(['self-review']) };
+
+function enumValue(config, key) {
+  const allowed = ENUM_VALUES[key] || [];
+  const raw = config ? config[key] : undefined;
+  return typeof raw === 'string' && allowed.includes(raw) ? raw : allowed[0];
+}
+
+/** 项目占用的全部目录:新形状是 directories 数组,旧形状只有 rootDir。 */
+function dirPathsOf(project) {
+  const raw = Array.isArray(project && project.directories) ? project.directories : [];
+  const out = raw
+    .map((d) => (typeof d === 'string' ? d : d && typeof d.path === 'string' ? d.path : ''))
+    .filter(Boolean);
+  if (!out.length && project && typeof project.rootDir === 'string' && project.rootDir) out.push(project.rootDir);
+  return out;
+}
+
+/**
+ * 服务端固定写进运行记录的说明原文。英文界面给对照译文;原文一旦变了就原样显示新文案,
+ * 不拿旧译文去盖它。
+ */
+const HARNESS_ENVIRONMENT_NOTE_ZH = '权限取决于被委派 harness 自身的运行环境;cwd 只是起点,不代表它只能在该目录活动';
+const HARNESS_ENVIRONMENT_NOTE_EN = 'Permissions depend on the delegated harness and its own runtime; the working directory is only a starting point, not a limit on where it can act';
+
+function noteText(note, zh) {
+  const s = String(note ?? '');
+  return !zh && s === HARNESS_ENVIRONMENT_NOTE_ZH ? HARNESS_ENVIRONMENT_NOTE_EN : s;
+}
+
+/** 参数逐个按边界引用:含空白的参数不会被看成好几段,空参数也占一位。 */
+function quoteArg(arg) {
+  const s = String(arg ?? '');
+  return s === '' || /[\s"]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s;
+}
+
+/** 完整命令行:可执行文件加解析后的参数,不截断。 */
+function commandLine(env) {
+  const args = Array.isArray(env && env.args) ? env.args : [];
+  return [String((env && env.command) ?? ''), ...args.map(quoteArg)].join(' ').trim();
+}
+
+/** 毫秒写成「120 秒」这样的时长;不是正数就返回空串,由调用方回落到默认值。 */
+function formatMs(ms, zh) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1000) return zh ? `${Math.round(n)} 毫秒` : `${Math.round(n)} ms`;
+  const s = n / 1000;
+  const shown = Number.isInteger(s) ? String(s) : s.toFixed(1);
+  return zh ? `${shown} 秒` : `${shown} s`;
+}
+
+function runEnvironment(run) {
+  return run && run.environment && typeof run.environment === 'object' ? run.environment : null;
+}
+
+/** 超时文案:有披露的真实环境就用生效值;旧运行退回条目超时或全局默认。 */
+function runTimeout(t, zh, env, harness) {
+  if (env) return formatMs(env.timeoutMs, zh) || t.defaultTimeout;
+  return harness && harness.timeoutMs > 0
+    ? `${Math.max(1, Math.round(harness.timeoutMs / 1000))}${zh ? ' 秒' : ' s'}`
+    : t.defaultTimeout;
+}
+
+/** 「批准后会」的几条事实:有真实环境就按它写,没有才用固定说法。 */
+function runFacts(t, env, timeout) {
+  return env ? [t.envFactShell, t.envFactCwd, t.envFactLimits(timeout)] : t.gateFacts;
+}
+
+function runGateHint(ctx, t, env) {
+  return env ? t.approveGateHintFor(fmtBytes(ctx, env.maxOutputBytes)) : t.approveGateHint;
+}
+
+async function copyText(ctx, t, text) {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      throw new Error('clipboard unavailable');
+    }
+    await navigator.clipboard.writeText(text);
+    toast(ctx, t.envCopied, 'plain');
+  } catch {
+    // 剪贴板不可用(权限或非安全上下文):命令仍可选中,提示用户手动复制。
+    toast(ctx, t.envCopyFail, 'bad');
+  }
+}
+
+/**
+ * 按运行记录里披露的真实环境渲染:完整命令、工作目录、允许传入的环境变量名、超时、输出上限,
+ * 以及「工作目录只是起点」那段说明。委派面板的待批准卡片与总览的审阅弹窗共用。
+ */
+function environmentBlock(ctx, t, env) {
+  const ui = ctx.ui;
+  const zh = /^zh/i.test(String(ctx.language || ''));
+  const box = h(ui, 'div', 'ph-env');
+  const head = h(ui, 'div', 'ph-env__head');
+  head.append(h(ui, 'span', 'ph-micro', t.envTitle), h(ui, 'span', 'ph-env__tag', t.noShell));
+  box.append(head);
+  const line = commandLine(env);
+  const cmd = h(ui, 'div', 'ph-env__cmd');
+  const code = h(ui, 'span', 'ph-mono ph-env__code', line || '—');
+  code.title = line;
+  cmd.append(code, button(ctx, t.envCopy, 'ph-btn ph-btn--ghost ph-btn--sm', () => copyText(ctx, t, line)));
+  box.append(cmd);
+  const vars = Array.isArray(env.envAllow) ? env.envAllow.filter((x) => typeof x === 'string' && x) : [];
+  const rows = [
+    [t.workdir, env.cwd || t.envUnresolved, true],
+    [t.envVarsLabel, vars.length ? vars.join(', ') : t.envNone, true],
+    [t.timeoutItem, formatMs(env.timeoutMs, zh) || t.harnessNotSet, false],
+    [t.outputCap, Number(env.maxOutputBytes) > 0 ? fmtBytes(ctx, env.maxOutputBytes) : t.harnessNotSet, false],
+  ];
+  const list = h(ui, 'div', 'ph-kvlist');
+  for (const [key, value, mono] of rows) {
+    const row = h(ui, 'div', 'ph-kvrow');
+    row.append(h(ui, 'span', 'ph-kvrow__k', key), h(ui, 'span', `ph-kvrow__v ${mono ? 'ph-mono' : ''}`.trim(), value));
+    list.append(row);
+  }
+  box.append(list);
+  if (env.note) {
+    const foot = h(ui, 'div', 'ph-env__foot');
+    foot.append(icon(ui, 'info'), h(ui, 'span', null, noteText(env.note, zh)));
+    box.append(foot);
+  }
+  return box;
+}
 
 function message(error) {
   return error && error.message ? error.message : String(error);
@@ -712,17 +894,33 @@ function actorLabel(t, actor) {
   return t.st.actor[actor] || String(actor || 'system');
 }
 
+/** 把一次 Harness 执行回执写成一行人话;缺哪一段就省略哪一段。 */
+function receiptText(t, event, receipt) {
+  const parts = [(t.auditVerbs && t.auditVerbs['harness.receipt']) || 'harness.receipt'];
+  if (receipt.runId) parts.push(`${t.receiptRun} ${receipt.runId}`);
+  if (receipt.proposalId) parts.push(`${t.receiptProposal} ${receipt.proposalId}`);
+  const self = receipt.action === 'self-review-run';
+  if (receipt.result === 'started') parts.push(t.receiptStarted(self));
+  else if (receipt.result) parts.push(t.receiptEnded(statusLabel(t, 'run', receipt.result), self));
+  // 回执里没有 harnessId 时(服务端稍后才补)只留运行 id,不猜是哪个 Harness。
+  const harnessId = receipt.harnessId || (event && event.harnessId);
+  if (harnessId) parts.push(`Harness ${harnessId}`);
+  return parts.join(' · ');
+}
+
 function prettyAudit(t, event) {
+  const receipt = event && event.receipt && typeof event.receipt === 'object' ? event.receipt : null;
+  if (receipt) return clip(receiptText(t, event, receipt), 200);
   const verb = (t.auditVerbs && t.auditVerbs[event.action]) || event.action || '';
   let text = verb;
   if (event.detail) text += ` ${event.detail}`;
-  if (event.result && event.result !== 'ok') text += ` · ${event.result === 'denied' ? 'denied' : 'error'}`;
+  if (event.result && event.result !== 'ok') text += ` · ${event.result === 'denied' ? t.auditDenied : t.auditError}`;
   return clip(text, 140);
 }
 
 function auditRow(ctx, t, event, withTime) {
   const ui = ctx.ui;
-  const row = h(ui, 'div', 'ph-auditrow');
+  const row = h(ui, 'div', event && event.receipt ? 'ph-auditrow ph-auditrow--receipt' : 'ph-auditrow');
   row.append(h(ui, 'span', 'ph-auditrow__time', fmtClock(ctx, event.ts)));
   row.append(h(ui, 'span', `ph-dot ph-dot--${event.actor === 'ai' ? 'accent' : event.actor === 'human' ? 'ink' : 'dim'}`, ''));
   row.append(h(ui, 'span', 'ph-auditrow__who', actorLabel(t, event.actor)));
@@ -1127,6 +1325,7 @@ function mountOverview(ctx) {
   function openRunModal(run) {
     const harness = (state.harnesses || []).find((x) => x.id === run.harnessId);
     const project = (state.projects || []).find((p) => p.id === run.projectId);
+    const env = runEnvironment(run);
     const m = showModal(t.reviewRun, { wide: true });
     m.body.append(h(ui, 'div', 'ph-modal__kicker', `${harness ? harness.label : run.harnessId} · ${project ? project.name : t.noProjectLabel}`));
     m.body.append(h(ui, 'h3', 'ph-modal__heading', firstLine(run.prompt, 80) || t.reviewRun));
@@ -1134,12 +1333,14 @@ function mountOverview(ctx) {
     m.body.append(prompt);
     const meta = h(ui, 'div', 'ph-meta');
     meta.append(h(ui, 'span', null, t.requestMeta(actorLabel(t, run.requestedBy), fmtClock(ctx, run.createdAt))));
-    meta.append(h(ui, 'span', null, `${t.workdir} ${project ? project.rootDir : '—'}`));
+    meta.append(h(ui, 'span', null, `${t.workdir} ${env && env.cwd ? env.cwd : (project ? project.rootDir : '—')}`));
     m.body.append(meta);
+    // 运行记录披露了真实环境就列出来:批准的人该看到命令到底从哪里、带着什么启动。
+    if (env) m.body.append(environmentBlock(ctx, t, env));
     const gate = h(ui, 'div', 'ph-gate');
     gate.append(h(ui, 'div', 'ph-micro', t.gateTitle));
     const facts = h(ui, 'ul', 'ph-factlist');
-    for (const fact of t.gateFacts) facts.append(h(ui, 'li', null, fact));
+    for (const fact of runFacts(t, env, runTimeout(t, zh, env, harness))) facts.append(h(ui, 'li', null, fact));
     gate.append(facts);
     m.body.append(gate);
     const decide = async (ok) => {
@@ -1640,6 +1841,15 @@ function mountProject(ctx) {
     selectedStepId = (doing || next || steps[0])?.id || '';
   }
 
+  async function pickInto(inputEl) {
+    try {
+      const picked = await ctx.pickPath({ kind: 'directory' });
+      if (picked && inputEl) inputEl.value = picked;
+    } catch (error) {
+      toast(ctx, `${t.failed}: ${message(error)}`, 'bad');
+    }
+  }
+
   async function loadList() {
     if (loading) return;
     loading = true;
@@ -1696,6 +1906,14 @@ function mountProject(ctx) {
   function steps() { return sortedSteps(project); }
   function currentStep() { return steps().find((s) => s.id === selectedStepId) || null; }
 
+  /** 项目的目录表:主目录恒在第一位。旧项目文件没有目录表时,主目录就是 rootDir。 */
+  function projectDirectories(p) {
+    const list = p && Array.isArray(p.directories) ? p.directories : [];
+    const out = list.filter((d) => d && typeof d === 'object' && typeof d.path === 'string');
+    if (!out.length && p && p.rootDir) return [{ id: 'main', path: p.rootDir }];
+    return out;
+  }
+
   function openProjectSettings() {
     if (!project) return;
     const m = showModal(t.settingsBtn, { wide: true });
@@ -1703,7 +1921,12 @@ function mountProject(ctx) {
     const summary = textArea(ui, project.summary || '', t.summaryPh, '', 3);
     const status = selectInput(ui, ['idea', 'proposal', 'active', 'paused', 'done', 'archived'].map((v) => ({ value: v, label: statusLabel(t, 'project', v) })), project.status, '');
     m.body.append(field(ui, t.projectNameLabel, name), field(ui, t.summaryLabel, summary), field(ui, t.status, status));
-    m.body.append(h(ui, 'div', 'ph-meta', `${t.projectName} · ${fmtClock(ctx, project.updatedAt)} · ${t.revised(project.revision)}`));
+    const metaLine = h(ui, 'div', 'ph-meta');
+    const paintMeta = () => {
+      metaLine.textContent = `${t.projectName} · ${fmtClock(ctx, project.updatedAt)} · ${t.revised(project.revision)}`;
+    };
+    paintMeta();
+    m.body.append(metaLine);
     const save = async () => {
       const res = await call(ctx, t, 'update', [project.id, { name: name.value.trim() || project.name, summary: summary.value, status: status.value }, project.revision]);
       if (!res) return;
@@ -1712,6 +1935,101 @@ function mountProject(ctx) {
       await loadProject();
     };
     m.foot.append(modalActions(ui, button(ctx, t.saveProject, 'ph-btn ph-btn--primary', save), cancelButton(ctx, m, t)));
+
+    // 目录(人类专属):增删立即生效,不走上面的「保存项目信息」。
+    const dirCount = h(ui, 'span', 'ph-count', '');
+    const dirList = h(ui, 'div', 'ph-dirlist');
+    function projectDirRow(dir, isMain) {
+      const row = h(ui, 'div', 'ph-dirrow');
+      row.append(folderIcon(ui));
+      const txt = h(ui, 'div', 'ph-dirrow__text');
+      const nameLine = h(ui, 'div', 'ph-dirrow__name');
+      // 文档路径以「@<目录 id>/」寻址:起了标签的目录也要看得到 id,才对得上「@d_xxx/x.md」。
+      nameLine.append(h(ui, 'span', 'ph-dirrow__label', dir.label || dir.id));
+      if (dir.label && dir.id) nameLine.append(h(ui, 'span', 'ph-mono ph-dirrow__id', dir.id));
+      txt.append(nameLine, h(ui, 'div', 'ph-mono ph-dirrow__path', dir.path));
+      row.append(txt);
+      if (isMain) row.append(h(ui, 'span', 'ph-dirrow__main', t.mainDirBadge));
+      else row.append(button(ctx, t.remove, 'ph-link ph-link--quiet', () => removeDir(dir)));
+      return row;
+    }
+    const paintDirs = () => {
+      const dirs = projectDirectories(project);
+      dirCount.textContent = String(dirs.length);
+      dirList.replaceChildren();
+      if (!dirs.length) {
+        dirList.append(h(ui, 'div', 'ph-placeholder', t.empty));
+        return;
+      }
+      dirs.forEach((dir, index) => dirList.append(projectDirRow(dir, index === 0 || dir.id === 'main')));
+    };
+    // 服务端返回的就是最新项目:先用它重绘弹窗(含修订号,免得随后保存撞上版本冲突),再让面板整体刷新。
+    const applyProject = (next) => {
+      if (!project || !next || next.id !== project.id || !Array.isArray(next.directories)) return;
+      project = next;
+      paintMeta();
+      paintDirs();
+    };
+    const removeDir = async (dir) => {
+      if (!project) return;
+      const ok = await confirmAction(ctx, { title: t.remove, body: t.confirmRemoveProjectDir(dir.label || dir.id, dir.path), danger: true });
+      if (!ok || !project) return;
+      const res = await call(ctx, t, 'removeDirectory', [project.id, dir.id]);
+      if (!res) return;
+      toast(ctx, t.dirRemoved, 'plain');
+      applyProject(res);
+      await loadProject();
+      paintDirs();
+    };
+    let adding = false;
+    let addBtn = null;
+    const addProjectDir = async () => {
+      // 后台刷新失败会把项目置空;这时什么都不做,别拿 null 去拼请求。
+      if (adding || !project) return;
+      const dirPath = pathInput.value.trim();
+      if (!dirPath) {
+        toast(ctx, t.dirNeedPath, 'plain');
+        return;
+      }
+      const label = labelInput.value.trim();
+      adding = true;
+      if (addBtn) addBtn.disabled = true;
+      try {
+        // 没填标签就不传第三个参数:宿主可能把 undefined 序列化成 null,服务端会当成坏参数。
+        const res = await call(ctx, t, 'addDirectory', label ? [project.id, dirPath, label] : [project.id, dirPath]);
+        if (!res) return;
+        toast(ctx, t.dirAdded, 'plain');
+        pathInput.value = '';
+        labelInput.value = '';
+        applyProject(res);
+        await loadProject();
+        paintDirs();
+      } finally {
+        adding = false;
+        if (addBtn) addBtn.disabled = false;
+      }
+    };
+    const pathInput = textInput(ui, '', t.dirPathPh, 'ph-input--bare ph-mono');
+    const labelInput = textInput(ui, '', t.dirLabelPh);
+    addBtn = button(ctx, t.addDir, 'ph-btn ph-btn--primary', () => addProjectDir());
+    const dirsSec = h(ui, 'div', 'ph-subsection ph-projdirs');
+    const dirsHead = h(ui, 'div', 'ph-subsection__head');
+    dirsHead.append(h(ui, 'span', 'ph-subsection__title', t.projectDirs), dirCount);
+    dirsSec.append(dirsHead, h(ui, 'p', 'ph-copy ph-subsection__desc', t.projectDirsDesc), dirList);
+    const pathWrap = h(ui, 'div', 'ph-inputwrap ph-grow');
+    pathWrap.append(icon(ui, 'folder', 'ph-inputwrap__icon'), pathInput);
+    const addGrid = h(ui, 'div', 'ph-formgrid');
+    append(addGrid,
+      field(ui, t.dirPathLabel, append(h(ui, 'div', 'ph-row'), pathWrap, button(ctx, t.pickFolder, 'ph-btn ph-btn--outline', () => pickInto(pathInput)))),
+      field(ui, t.dirLabelOptional, labelInput));
+    const addActions = h(ui, 'div', 'ph-formactions');
+    append(addActions, addBtn, h(ui, 'span', 'ph-formactions__hint', t.dirAddHint));
+    dirsSec.append(addGrid, addActions);
+    for (const el of [pathInput, labelInput]) {
+      el.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void addProjectDir(); });
+    }
+    m.body.append(dirsSec);
+    paintDirs();
 
     const imp = h(ui, 'div', 'ph-subsection');
     imp.append(h(ui, 'div', 'ph-subsection__title', t.importProject));
@@ -2273,6 +2591,8 @@ function mountDelegate(ctx) {
       runs: Array.isArray(next.runs) ? next.runs : [],
       projects: Array.isArray(next.projects) ? next.projects : [],
       requireApproval: next.requireApproval !== false,
+      // 执行档位:未知或缺失一律当默认的「需要批准」(与服务端 fail-closed 一致)。
+      executionMode: next.executionMode === 'self-review' ? 'self-review' : 'require-approval',
     };
     render();
   }
@@ -2303,10 +2623,10 @@ function mountDelegate(ctx) {
 
   function pendingCard(run) {
     const harness = harnessById(run.harnessId);
+    // 运行记录里带着派发前披露的真实环境(仅外部 CLI 通道);旧运行与 cognition 通道没有,退回白名单模板。
+    const env = runEnvironment(run);
     const command = harness ? [harness.command, ...(harness.args || [])].join(' ') : run.harnessId;
-    const timeout = harness && harness.timeoutMs > 0
-      ? `${Math.max(1, Math.round(harness.timeoutMs / 1000))}${L(' 秒', ' s')}`
-      : t.defaultTimeout;
+    const timeout = runTimeout(t, zh, env, harness);
     const card = h(ui, 'section', 'ph-pending');
     const main = h(ui, 'div', 'ph-pending__main');
     const top = h(ui, 'div', 'ph-pending__top');
@@ -2323,15 +2643,21 @@ function mountDelegate(ctx) {
     const meta = h(ui, 'div', 'ph-metarow');
     meta.append(iconWithText(ui, 'folder', projectLabel(run.projectId)));
     meta.append(h(ui, 'span', 'ph-metarow__dot', ''));
-    meta.append(h(ui, 'span', null, `${t.workdir} ${projectLabel(run.projectId) === t.noProjectLabel ? '—' : (harness ? cwdLabel(harness) : t.cwdProject)}`));
+    const workdir = projectLabel(run.projectId) === t.noProjectLabel ? '—' : (harness ? cwdLabel(harness) : (env && env.cwd ? env.cwd : t.cwdProject));
+    meta.append(h(ui, 'span', null, `${t.workdir} ${workdir}`));
     meta.append(h(ui, 'span', 'ph-metarow__dot', ''));
     meta.append(h(ui, 'span', null, `${t.timeoutItem} ${timeout}`));
     append(main, top, title, meta);
     const lower = h(ui, 'div', 'ph-pending__lower');
     const prompt = h(ui, 'div', 'ph-promptbox', clip(run.prompt || '', 220) || t.empty);
-    const cmd = h(ui, 'div', 'ph-cmdrow');
-    cmd.append(h(ui, 'span', 'ph-mono ph-cmdrow__text', `>_ ${clip(command, 84)}`), h(ui, 'span', 'ph-cmdrow__note', t.noShell));
-    append(lower, prompt, cmd);
+    append(lower, prompt);
+    if (env) {
+      lower.append(environmentBlock(ctx, t, env));
+    } else {
+      const cmd = h(ui, 'div', 'ph-cmdrow');
+      cmd.append(h(ui, 'span', 'ph-mono ph-cmdrow__text', `>_ ${clip(command, 84)}`), h(ui, 'span', 'ph-cmdrow__note', t.noShell));
+      lower.append(cmd);
+    }
     main.append(lower);
     card.append(main);
 
@@ -2339,7 +2665,7 @@ function mountDelegate(ctx) {
     const gateBody = h(ui, 'div', 'ph-gate__body');
     gateBody.append(h(ui, 'div', 'ph-kicker ph-kicker--ok', t.gateTitle));
     const facts = h(ui, 'div', 'ph-facts');
-    for (const fact of t.gateFacts) {
+    for (const fact of runFacts(t, env, timeout)) {
       const item = h(ui, 'div', 'ph-fact');
       item.append(icon(ui, 'check', 'ph-fact__check'), h(ui, 'span', null, fact));
       facts.append(item);
@@ -2349,7 +2675,7 @@ function mountDelegate(ctx) {
     actions.append(
       iconButton(ctx, 'play', t.approveRun, 'ph-btn ph-btn--primary', () => decideRun(run, true)),
       button(ctx, t.denyRun, 'ph-btn ph-btn--outline', () => decideRun(run, false)),
-      h(ui, 'span', 'ph-gate__note', t.approveGateHint),
+      h(ui, 'span', 'ph-gate__note', runGateHint(ctx, t, env)),
     );
     append(gate, gateBody, actions);
     card.append(gate);
@@ -2413,6 +2739,8 @@ function mountDelegate(ctx) {
     if (dur) { meta.append(h(ui, 'span', 'ph-sep', ''), h(ui, 'span', null, dur)); }
     txt.append(meta);
     const right = h(ui, 'div', 'ph-runrow__right');
+    // 自我审核档位下这笔运行没有经过人类批准:标出来,和批准过的运行区分。
+    if (run.selfReviewed === true) right.append(badge(ui, t.selfReviewTag, 'warn'));
     right.append(statusBadge(ui, t, 'run', run.status));
     if (active) right.append(button(ctx, t.cancelRun, 'ph-btn ph-btn--ghost ph-btn--sm', () => cancelRun(run)));
     right.append(button(ctx, t.viewOutput, 'ph-link ph-link--ok', () => openRunOutput(run)));
@@ -2475,10 +2803,21 @@ function mountDelegate(ctx) {
     left.append(h(ui, 'span', `ph-dot ${pendingCount ? 'ph-dot--warn' : 'ph-dot--ok'}`, ''));
     left.append(h(ui, 'span', 'ph-sync__main', pendingCount ? t.pendingCount(pendingCount) : t.noPendingTitle));
     if (pendingCount) left.append(h(ui, 'span', 'ph-sync__sub', t.firstPendingDesc(harnessLabel(state.pending[0].harnessId))));
+    const selfReview = state.executionMode === 'self-review';
     const right = h(ui, 'div', 'ph-sync');
-    right.append(icon(ui, 'lock', 'ph-lockglyph'), h(ui, 'span', 'ph-sync__sub', state.requireApproval ? t.approvalRequired : t.approvalOff));
+    if (selfReview) {
+      // 自我审核档位不经过这里批准:不能再写「每次运行都需要你确认」,只标出当前档位。
+      right.append(badge(ui, t.selfReviewTag, 'warn'));
+    } else {
+      right.append(icon(ui, 'lock', 'ph-lockglyph'), h(ui, 'span', 'ph-sync__sub', state.requireApproval ? t.approvalRequired : t.approvalOff));
+    }
     append(top, left, right);
     panel.append(top);
+    if (selfReview) {
+      const banner = h(ui, 'div', 'ph-modebanner');
+      banner.append(icon(ui, 'info', 'ph-modebanner__icon'), h(ui, 'span', 'ph-modebanner__text', t.selfReviewBanner));
+      panel.append(banner);
+    }
 
     if (!pendingCount) {
       const box = h(ui, 'section', 'ph-pending ph-pending--empty');
@@ -2538,6 +2877,7 @@ function mountSettings(ctx) {
     const next = {};
     for (const key of boolKeys(config)) next[key] = !!(config && config[key]);
     for (const key of numberKeys(config)) next[key] = Number(config && config[key] !== undefined ? config[key] : 0) || 0;
+    for (const key of ENUM_KEYS) next[key] = enumValue(config, key);
     return next;
   }
 
@@ -2559,6 +2899,8 @@ function mountSettings(ctx) {
   }
 
   function cwdLabel(h) { return h && h.cwd === 'managed' ? t.cwdManaged : t.cwdProject; }
+  /** 当前是否处于自我审核档位(Agent 自行审核后执行,跳过人类审批门)。 */
+  function selfReviewOn() { return state.config?.executionMode === 'self-review'; }
   function latestBackup() { return state.backups.length ? state.backups[state.backups.length - 1] : null; }
   function latestAudit() { return auditEvents.length ? auditEvents[auditEvents.length - 1] : null; }
 
@@ -2580,9 +2922,18 @@ function mountSettings(ctx) {
     await load();
   }
 
+  /** 落在某个纳管目录下的项目数:主目录或任一附加目录在它之内即计入(按路径段、大小写不敏感)。 */
+  function projectsUnder(dir) {
+    const base = String(dir || '').toLowerCase().replace(/[\\/]+$/, '');
+    if (!base) return 0;
+    return state.projects.filter((p) => dirPathsOf(p).some((d) => {
+      const child = d.toLowerCase().replace(/[\\/]+$/, '');
+      return child === base || (child.startsWith(base) && /^[\\/]/.test(child.slice(base.length)));
+    })).length;
+  }
+
   async function removeDirectory(dir) {
-    const lower = dir.toLowerCase();
-    const affected = state.projects.filter((p) => String(p.rootDir || '').toLowerCase().startsWith(lower)).length;
+    const affected = projectsUnder(dir);
     const body = `${t.confirmRemoveDir(dir)}${affected ? `\n${t.affectedProjects(affected)}` : ''}`;
     const ok = await confirmAction(ctx, { title: t.remove, body, danger: true });
     if (!ok) return;
@@ -2728,8 +3079,7 @@ function mountSettings(ctx) {
     card.append(head, h(ui, 'p', 'ph-copy ph-card__desc', t.dirsDesc));
     const list = h(ui, 'div', 'ph-dirlist');
     for (const dir of state.managedDirs) {
-      const lower = dir.toLowerCase();
-      const count = state.projects.filter((p) => String(p.rootDir || '').toLowerCase().startsWith(lower)).length;
+      const count = projectsUnder(dir);
       const row = h(ui, 'div', 'ph-dirrow');
       row.append(folderIcon(ui));
       const txt = h(ui, 'div', 'ph-dirrow__text');
@@ -2782,7 +3132,7 @@ function mountSettings(ctx) {
     }
     card.append(list);
     card.append(iconButton(ctx, 'plus', t.addHarnessTitle, 'ph-btn ph-btn--outline ph-btn--block', openAddHarness));
-    card.append(h(ui, 'div', 'ph-hint', L('外部运行默认需要你批准，且随时可以取消。', 'External runs need your approval by default and can be cancelled.')));
+    card.append(h(ui, 'div', 'ph-hint', selfReviewOn() ? t.harnessHintSelfReview : L('外部运行默认需要你批准，且随时可以取消。', 'External runs need your approval by default and can be cancelled.')));
     return card;
   }
 
@@ -2798,14 +3148,33 @@ function mountSettings(ctx) {
   }
 
   function configRow(key) {
-    const row = h(ui, 'div', 'ph-configrow');
+    const isEnum = ENUM_KEYS.has(key);
+    const row = h(ui, 'div', `ph-configrow ${isEnum ? 'ph-configrow--enum' : ''}`.trim());
     const txt = h(ui, 'div', 'ph-configrow__text');
     const label = h(ui, 'div', 'ph-configrow__label');
-    if (WARN_KEYS.has(key)) label.append(h(ui, 'span', 'ph-warnmark', ''));
+    // 枚举项只在选到会降低安全性的取值时才亮琥珀点、展开警示;默认档不吓人。
+    const risky = (value) => !!(RISKY_VALUES[key] && RISKY_VALUES[key].has(value));
+    const warnMark = isEnum ? h(ui, 'span', 'ph-warnmark', '') : null;
+    if (warnMark) {
+      warnMark.hidden = !risky(draft[key]);
+      label.append(warnMark);
+    } else if (WARN_KEYS.has(key)) {
+      label.append(h(ui, 'span', 'ph-warnmark', ''));
+    }
     label.append(h(ui, 'span', null, t.configLabels[key]));
     txt.append(label, h(ui, 'div', 'ph-configrow__hint', t.configHints[key]));
     row.append(txt);
-    if (typeof draft[key] === 'boolean') {
+    if (isEnum) {
+      const warnRow = h(ui, 'div', 'ph-configrow__warn');
+      warnRow.append(icon(ui, 'info'), h(ui, 'span', null, t.modeWarning));
+      warnRow.hidden = !risky(draft[key]);
+      const options = (t.configOptions && t.configOptions[key]) || [];
+      row.append(selectInput(ui, options, draft[key], 'ph-select--sm', (value) => {
+        draft[key] = value;
+        warnMark.hidden = !risky(value);
+        warnRow.hidden = !risky(value);
+      }), warnRow);
+    } else if (typeof draft[key] === 'boolean') {
       row.append(switchControl(key));
     } else {
       const wrap = h(ui, 'div', 'ph-numcontrol');
@@ -2821,6 +3190,7 @@ function mountSettings(ctx) {
     const values = {};
     for (const key of boolKeys(draft)) values[`worlds.project-hub.${key}`] = !!draft[key];
     for (const key of numberKeys(draft)) values[`worlds.project-hub.${key}`] = Number(draft[key]) || 0;
+    for (const key of ENUM_KEYS) if (typeof draft[key] === 'string') values[`worlds.project-hub.${key}`] = draft[key];
     try {
       await ctx.setConfig('world:project-hub', values);
       toast(ctx, t.saved, 'plain');
@@ -2842,7 +3212,7 @@ function mountSettings(ctx) {
     append(head, left, right);
     wrap.append(head);
     const leftKeys = ['docWatchEnabled', 'docWatchIntervalSec', 'maxFileBytes', 'maxWritesPerMinute', 'auditRetentionDays'];
-    const rightKeys = ['allowOverwrite', 'allowSoftDelete', 'harnessRequireApproval', 'harnessTimeoutMs', 'harnessMaxOutputBytes'];
+    const rightKeys = ['allowOverwrite', 'allowSoftDelete', 'harnessRequireApproval', 'executionMode', 'harnessTimeoutMs', 'harnessMaxOutputBytes'];
     const grid = h(ui, 'div', 'ph-configgrid');
     const colA = h(ui, 'div', 'ph-configcol');
     const colB = h(ui, 'div', 'ph-configcol');
@@ -2908,7 +3278,7 @@ function mountSettings(ctx) {
         const evaluate = button(ctx, L('评估', 'Evaluate'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
           const report = await call(ctx, t, 'evalRun', [card.id]);
           if (report === undefined) return;
-          ui.toast(report.pass ? L('评估通过', 'Evaluation passed') : `${L('评估未通过', 'Evaluation failed')}: ${report.reason}`, report.pass ? 'ok' : 'bad');
+          ui.toast(report.passed ? L('评估通过', 'Evaluation passed') : `${L('评估未通过', 'Evaluation failed')}: ${report.reason}`, report.passed ? 'ok' : 'bad');
           render();
         });
         row.append(txt, badge(ui, card.enabled ? L('已启用', 'Enabled') : L('待审', 'Proposed'), card.enabled ? 'on' : 'plain'), toggle, evaluate, del);
@@ -2940,13 +3310,18 @@ function mountSettings(ctx) {
 
   function render() {
     panel.replaceChildren();
-    const banner = h(ui, 'div', 'ph-banner');
+    // 自我审核档位下 Agent 能启动外部命令,「AI 只能读写纳管目录」不再成立:横幅换成如实的警示。
+    const selfReview = selfReviewOn();
+    const banner = h(ui, 'div', `ph-banner ${selfReview ? 'ph-banner--warn' : ''}`.trim());
     const bl = h(ui, 'div', 'ph-banner__left');
     const bannerIcon = h(ui, 'span', 'ph-banner__icon');
-    bannerIcon.append(icon(ui, 'check'));
+    bannerIcon.append(icon(ui, selfReview ? 'info' : 'check'));
     bl.append(bannerIcon);
     const bt = h(ui, 'div', 'ph-banner__text');
-    bt.append(h(ui, 'span', 'ph-banner__title', t.securityOn), h(ui, 'span', 'ph-banner__desc', t.securityDesc));
+    bt.append(
+      h(ui, 'span', 'ph-banner__title', selfReview ? t.selfReviewOn : t.securityOn),
+      h(ui, 'span', 'ph-banner__desc', selfReview ? t.selfReviewBannerDesc : t.securityDesc),
+    );
     bl.append(bt);
     banner.append(bl, h(ui, 'span', 'ph-banner__summary', t.settingsSummary(state.managedDirs.length, state.harnesses.length)));
     panel.append(banner);

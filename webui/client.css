@@ -1040,6 +1040,56 @@
   cursor: pointer;
 }
 
+/* 项目设置里的目录区块:标签 + 目录 id（文档路径用它寻址）+ 完整路径 */
+.ph-subsection__head { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; }
+.ph-subsection__head .ph-subsection__title { margin-bottom: 0; }
+.ph-subsection__desc { margin-bottom: 8px; }
+.ph-dirrow__name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ph-dirrow__label { min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--ph-ink); overflow-wrap: anywhere; }
+.ph-dirrow__id { font-size: 10px; color: var(--ph-ink-dim); }
+.ph-dirrow__main { flex: none; font-size: 10.5px; color: var(--ph-ink-dim); white-space: nowrap; }
+.ph-projdirs .ph-dirrow__path { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.ph-min .ph-dirrow__label { font-weight: 400; }
+
+/* 待批准卡片/审阅弹窗里的运行环境:完整命令可选中可复制，说明用琥珀色提醒不是权限边界 */
+.ph-env { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--ph-line); border-radius: 10px; background: var(--ph-sheet); }
+.ph-env__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ph-env__tag { flex: none; font-size: 10px; color: var(--ph-ink-dim); }
+.ph-env__cmd { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ph-env__code { display: block; flex: 1 1 240px; min-width: 0; max-width: 100%; padding: 6px 9px; border-radius: 7px; background: var(--ph-sheet-2); font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.ph-env__cmd .ph-btn { flex: none; }
+.ph-env .ph-kvlist { margin-top: 6px; }
+.ph-env .ph-kvrow__k { width: 112px; }
+.ph-env__foot { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--ph-line); font-size: 11px; line-height: 1.5; color: var(--ph-warn); }
+.ph-env__foot .ph-ico { width: 13px; height: 13px; margin-top: 2px; flex: none; color: var(--ph-warn); }
+.ph-min .ph-env { padding: 0; border: 0; border-top: 1px solid var(--ph-line); border-radius: 0; background: transparent; }
+.ph-min .ph-env__code { padding: 2px 0 2px 14px; border: 0; border-left: 2px solid var(--ph-accent); border-radius: 0; background: transparent; }
+.ph-min .ph-env__foot { border-top-color: var(--ph-line); }
+
+/* 委派面板顶部:自我审核档位提示（琥珀，不再显示"每次运行都需要你确认"） */
+.ph-modebanner { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--ph-warn) 30%, var(--ph-line)); border-radius: 10px; background: var(--ph-warn-soft); font-size: 12px; line-height: 1.55; color: var(--ph-ink); }
+.ph-modebanner__icon { width: 14px; height: 14px; margin-top: 2px; flex: none; color: var(--ph-warn); }
+.ph-modebanner__text { min-width: 0; overflow-wrap: anywhere; }
+.ph-min .ph-modebanner { padding: 12px 0; border: 0; border-top: 1px solid var(--ph-warn); border-bottom: 1px solid var(--ph-line); border-radius: 0; background: transparent; }
+.ph-min .ph-modebanner__icon { display: none; }
+
+/* 设置面板顶部横幅的警示态：自我审核档位下不再写"AI 只能读写纳管目录" */
+.ph-banner--warn { border-color: color-mix(in srgb, var(--ph-warn) 30%, var(--ph-line)); background: var(--ph-warn-soft); }
+.ph-banner--warn .ph-banner__icon { background: var(--ph-warn); color: #fff; }
+.ph-min .ph-banner--warn { border-top-color: var(--ph-warn); }
+.ph-min .ph-banner--warn .ph-banner__icon { background: var(--ph-warn); }
+
+/* 安全参数里的枚举项（执行档位）：下拉在右，选到高风险取值时在行下展开一行警示 */
+.ph-configrow--enum { flex-wrap: wrap; }
+.ph-configrow--enum .ph-configrow__text { flex: 1 1 0; }
+.ph-configrow--enum .ph-select { flex: none; min-width: 136px; max-width: 100%; }
+.ph-configrow__warn { display: flex; align-items: flex-start; gap: 6px; flex: 1 1 100%; font-size: 11px; line-height: 1.5; color: var(--ph-warn); }
+.ph-configrow__warn[hidden] { display: none; }
+.ph-configrow__warn .ph-ico { width: 13px; height: 13px; margin-top: 2px; flex: none; }
+
+/* 回执行信息最长（运行、提案、动作、Harness）：允许换行，不截掉后半段 */
+.ph-auditrow--receipt .ph-auditrow__text { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+
 /* 尊重系统的「减少动态效果」设置。 */
 @media (prefers-reduced-motion: reduce) {
   .ph-panel *,
