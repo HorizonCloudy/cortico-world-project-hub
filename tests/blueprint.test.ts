@@ -53,8 +53,9 @@ it('汇合节点等两个输入到达,输出可回看', async () => {
   await invoke('save', g);
   await invoke('run', 1);
   await expect.poll(() => invoke('status'), { timeout: 10000 }).toMatchObject({ status: 'succeeded', output: 'Hello\nWorld' });
+  // 终态是先改内存、随后才落盘:新实例读的是磁盘,所以这里要再等一次。
   svc = reopen();
-  expect(await invoke('status')).toMatchObject({ status: 'succeeded' });
+  await expect.poll(() => invoke('status'), { timeout: 10000 }).toMatchObject({ status: 'succeeded' });
 });
 
 it('画布运行不继承面板人类审批权限', async () => {
