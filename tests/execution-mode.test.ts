@@ -5,9 +5,9 @@
  * self-review 档位可以跳过人类审批门,但每一笔都要留下可查的 harness.receipt。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import type { ToolCallContext, ToolDef } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -313,6 +313,24 @@ describe('审批与执行档位', () => {
     expect(health.some((entry) => entry.id === 'cognition')).toBe(true);
     await expect(svc.requestHarness({ harnessId: 'ghost', prompt: 'x' }, 'human')).rejects.toThrow(/命令找不到/);
     expect(svc.harnessStatus()).toEqual([]);
+  });
+
+  it('自动搜索已知 Agent CLI,排除已登记的命令', async () => {
+    const bin = join(scratch, 'bin');
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, process.platform === 'win32' ? 'claude.cmd' : 'claude'), '');
+    const original = process.env.PATH;
+    process.env.PATH = `${bin}${delimiter}${original ?? ''}`;
+    try {
+      ctx.cfg.harnesses = [];
+      const found = await svc.discoverHarnesses();
+      expect(found.some((item) => item.command === 'claude')).toBe(true);
+      await svc.addHarness({ ...echoHarness(), id: 'claude', label: 'Claude', command: 'claude' }, 'human');
+      const again = await svc.discoverHarnesses();
+      expect(again.some((item) => item.command === 'claude')).toBe(false);
+    } finally {
+      process.env.PATH = original;
+    }
   });
 
   it('健康扫描只在可用性变化时推事件', async () => {

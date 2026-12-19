@@ -97,6 +97,20 @@ export interface HarnessHealth {
   reason?: string;
 }
 
+/** 自动搜索时认识的 Agent CLI(只查 PATH,不执行)。参数仍需按各自 CLI 补全。 */
+const KNOWN_HARNESS_COMMANDS: ReadonlyArray<{ command: string; label: string }> = [
+  { command: 'claude', label: 'Claude Code' },
+  { command: 'codex', label: 'Codex CLI' },
+  { command: 'gemini', label: 'Gemini CLI' },
+  { command: 'aider', label: 'Aider' },
+  { command: 'opencode', label: 'OpenCode' },
+  { command: 'goose', label: 'Goose' },
+  { command: 'qwen', label: 'Qwen Code' },
+  { command: 'cursor-agent', label: 'Cursor Agent' },
+  { command: 'copilot', label: 'GitHub Copilot CLI' },
+  { command: 'crush', label: 'Crush' },
+];
+
 export interface DocReadResult {
   projectId: string;
   projectName: string;
@@ -400,6 +414,22 @@ export class ProjectHubService {
             .finally(() => this.scheduleHealthSweep());
         }, sec * 1000)
       : undefined;
+  }
+
+  /**
+   * 在 PATH 上找已知的 Agent CLI(只解析,不执行),排除已登记的命令。
+   * 找到的只是命令本身;多数 CLI 还需要各自的参数才会读 stdin。
+   */
+  async discoverHarnesses(): Promise<Array<{ id: string; label: string; command: string; resolved: string }>> {
+    const existing = new Set(this.harnessEntries().flatMap((entry) => [entry.command.toLowerCase(), entry.id.toLowerCase()]));
+    const out: Array<{ id: string; label: string; command: string; resolved: string }> = [];
+    for (const item of KNOWN_HARNESS_COMMANDS) {
+      if (existing.has(item.command.toLowerCase())) continue;
+      const resolved = await resolveCommand(item.command);
+      if (!resolved || existing.has(resolved.toLowerCase())) continue;
+      out.push({ id: item.command, label: item.label, command: item.command, resolved });
+    }
+    return out;
   }
 
   private emitHarness(run: HarnessRun): void {
@@ -1756,6 +1786,7 @@ export class ProjectHubService {
         state: () => this.settingsState(),
         removeManagedDir: () => this.removeManagedDir(str(0), 'human'),
         addHarness: () => this.addHarness(obj(0), 'human'),
+        discoverHarnesses: async () => this.discoverHarnesses(),
         removeHarness: () => this.removeHarness(str(0), 'human'),
         audit: () => this.activity(undefined, typeof args[0] === 'number' ? args[0] : 100),
         experienceList: () => this.listExperience(),
