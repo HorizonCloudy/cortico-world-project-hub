@@ -212,6 +212,12 @@ describe('AI 工具面', () => {
     expect((await svc.listExperience()).find((c) => c.id === card.id)?.enabled).toBe(true);
     const project = await makeProject();
     expect(await call('proj_show', { projectId: project.id })).toContain('经验卡提示');
+    // 任务进入进行中 / 完成时也带提示,其他状态不带。
+    await call('proj_todo_add', { projectId: project.id, title: '发版任务' });
+    const todo = (await svc.getProject(project.id)).todos[0]!;
+    expect(await call('proj_todo_update', { projectId: project.id, todoId: todo.id, status: 'doing' })).toContain('经验卡提示');
+    expect(await call('proj_todo_update', { projectId: project.id, todoId: todo.id, status: 'blocked' })).not.toContain('经验卡提示');
+    expect(await call('proj_todo_done', { projectId: project.id, todoId: todo.id })).toContain('经验卡提示');
     await svc.panelInvoke('settings', 'experienceRemove', [card.id]);
     expect((await svc.listExperience()).some((c) => c.id === card.id)).toBe(false);
   });

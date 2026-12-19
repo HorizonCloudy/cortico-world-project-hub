@@ -8,6 +8,12 @@ const WRITE_DECLS = PROJ_TOOL_DECLS.filter(
   (d) => (d.tags.includes('write') || d.tags.includes('act')) && !HARNESS_TOOL_NAMES.includes(d.name),
 );
 
+/** 回执尾部追加经验卡提示(人类审核过的卡,按需注入;没有启用卡时为空串)。 */
+async function withExperienceHint(svc: ProjectHubService, projectId: string, text: string): Promise<string> {
+  const hint = await svc.experienceHint(undefined, projectId);
+  return text + (hint ? `\n\n[经验卡提示 · 人类审核过的]\n${hint}` : '');
+}
+
 export function writeTools(svc: ProjectHubService): ToolDef[] {
   return bindTools(WRITE_DECLS, {
     proj_update: async (args) =>
@@ -42,24 +48,27 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
         ),
       ),
 
-    proj_todo_update: async (args) =>
-      json(
-        await svc.updateTodo(
-          reqStr(args, 'projectId'),
-          reqStr(args, 'todoId'),
-          {
-            title: args.title,
-            detail: args.detail,
-            status: args.status,
-            priority: args.priority,
-            stepId: args.stepId,
-          },
-          'ai',
-        ),
-      ),
+    proj_todo_update: async (args) => {
+      const project = await svc.updateTodo(
+        reqStr(args, 'projectId'),
+        reqStr(args, 'todoId'),
+        {
+          title: args.title,
+          detail: args.detail,
+          status: args.status,
+          priority: args.priority,
+          stepId: args.stepId,
+        },
+        'ai',
+      );
+      // 任务进入进行中时提醒:这是经验卡最有用的时刻,而不是每次读项目才看到。
+      return args.status === 'doing' ? withExperienceHint(svc, project.id, json(project)) : json(project);
+    },
 
-    proj_todo_done: async (args) =>
-      json(await svc.completeTodo(reqStr(args, 'projectId'), reqStr(args, 'todoId'), optStr(args, 'note'), 'ai')),
+    proj_todo_done: async (args) => {
+      const project = await svc.completeTodo(reqStr(args, 'projectId'), reqStr(args, 'todoId'), optStr(args, 'note'), 'ai');
+      return withExperienceHint(svc, project.id, json(project));
+    },
 
     proj_proposal_add: async (args) =>
       json(await svc.addProposal(reqStr(args, 'projectId'), { title: reqStr(args, 'title'), body: args.body ?? '' }, 'ai')),
