@@ -14,7 +14,7 @@ import type { WorldContext } from 'cortico/world.ts';
 import { PROJECT_HUB_CONFIG_GROUP, PROJECT_HUB_DEFAULTS, type ExecutionMode, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
 import { DocMonitor, type DocChange, type TrackedDoc } from './docs.ts';
 import { ForgeError } from './errors.ts';
-import { HarnessRunner, type HarnessEntry, type HarnessRun } from './harness.ts';
+import { HarnessRunner, resolveCommand, type HarnessEntry, type HarnessRun } from './harness.ts';
 import { isTerminalStatus } from './harness-ledger.ts';
 import { Blueprints } from './blueprint.ts';
 import { HarnessReceiptSink } from './harness-receipts.ts';
@@ -86,9 +86,6 @@ export const PANEL_ALIASES: Readonly<Record<string, string>> = {
 };
 
 const silentLog: ServiceLog = { info() {}, warn() {}, error() {} };
-
-/** AI 可同时占用的委派数上限(待审 + 运行中);人类不受限。 */
-const HARNESS_ACTIVE_LIMIT = 8;
 
 export interface DocReadResult {
   projectId: string;
@@ -323,7 +320,41 @@ export class ProjectHubService {
     }
   }
 
+  /**
+   * 熔断计数:连续 failed 达到 3 次就冷却 5 分钟;成功清零,取消/中断不算失败。
+   * 只活在进程内:重启后重新计数。
+   */
+  private readonly harnessFailures = new Map<string, { streak: number; until: number }>();
+
+  private noteHarnessOutcome(run: HarnessRun): void {
+    if (!isTerminalStatus(run.status)) return;
+    if (run.status === 'cancelled' || run.status === 'interrupted') return;
+    if (run.status === 'succeeded') {
+      this.harnessFailures.delete(run.harnessId);
+      return;
+    }
+    const previous = this.harnessFailures.get(run.harnessId) ?? { streak: 0, until: 0 };
+    const streak = previous.streak + 1;
+    this.harnessFailures.set(run.harnessId, { streak, until: streak >= 3 ? Date.now() + 5 * 60_000 : previous.until });
+  }
+
+  /**
+   * 只读健康探测:白名单里的命令能否解析,以及宿主认知通道是否可用。
+   * 只做静态检查,不执行任何命令。
+   */
+  async harnessHealth(): Promise<Array<{ id: string; label: string; command: string; ok: boolean; resolved?: string; reason?: string }>> {
+    const out: Array<{ id: string; label: string; command: string; ok: boolean; resolved?: string; reason?: string }> = [];
+    for (const entry of this.harnessEntries()) {
+      const resolved = await resolveCommand(entry.command);
+      out.push({ id: entry.id, label: entry.label, command: entry.command, ok: !!resolved, ...(resolved ? { resolved } : { reason: '命令找不到(PATH 上没有,或路径不存在)' }) });
+    }
+    const cognition = this.cognitionAvailable();
+    out.push({ id: 'cognition', label: '宿主认知通道', command: '(host)', ok: cognition, ...(cognition ? {} : { reason: '当前部署没有 host.cognition' }) });
+    return out;
+  }
+
   private emitHarness(run: HarnessRun): void {
+    this.noteHarnessOutcome(run);
     // 执行回执:started(自我审核)与终态由回执管线统一落盘,停机前会 flush。
     this.receipts.handle(run);
     if (run.status === 'pending-approval') {
@@ -1461,15 +1492,21 @@ export class ProjectHubService {
     if (input.todoId && project && !project.todos.some((t) => t.id === input.todoId)) {
       throw new Error(`任务不存在:${input.todoId}`);
     }
+    const breaker = this.harnessFailures.get(input.harnessId);
+    if (breaker && breaker.until > Date.now()) {
+      const minutes = Math.max(1, Math.ceil((breaker.until - Date.now()) / 60000));
+      throw new Error(`Harness ${input.harnessId} 最近连续失败 ${breaker.streak} 次,冷却中;约 ${minutes} 分钟后可再试。检查它的命令与依赖,或改用别的 Harness`);
+    }
     if (actor !== 'human') {
       this.rateLimit();
       const active = this.runs.activeCount();
-      if (active >= HARNESS_ACTIVE_LIMIT) {
+      const limit = Math.max(1, Number(this.cfg().harnessMaxActive) || 8);
+      if (active >= limit) {
         throw await this.denial(
           actor,
           project?.id,
           'PROJECT_HARNESS_BUSY',
-          `委派过多:当前有 ${active} 个待审或运行中的运行,上限 ${HARNESS_ACTIVE_LIMIT}。`,
+          `委派过多:当前有 ${active} 个待审或运行中的运行,上限 ${limit}。`,
           '等现有运行结束后再发起,或请人类在「委派」面板处理',
         );
       }

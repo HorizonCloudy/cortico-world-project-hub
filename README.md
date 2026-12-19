@@ -50,7 +50,7 @@ corepack pnpm add cortico-world-project-hub
 ## AI 工具一览
 
 只读:`proj_list`、`proj_show`、`proj_todo_list`、`proj_doc_read`、`proj_doc_search`、`proj_activity`、
-`proj_harness_list`、`proj_harness_status`、`proj_experience_list`、`proj_eval_list`。
+`proj_harness_list`、`proj_harness_status`、`proj_harness_health`、`proj_experience_list`、`proj_eval_list`。
 
 写入:`proj_update`、`proj_step_add/update`、`proj_todo_add/update/done`、`proj_proposal_add/update`、
 `proj_experience_propose`、`proj_experience_feedback`、`proj_eval_run`。

@@ -236,6 +236,23 @@
       }
     },
     {
+      "name": "proj_harness_health",
+      "description": "Read-only health probe of the allowlisted harnesses: whether each command resolves on this machine, plus whether the host cognition channel is available. Does not execute anything.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "tags": [
+        "read"
+      ],
+      "summary": {
+        "zh": "只读探测白名单 Harness 的命令是否可用。",
+        "en": "Probes whether allowlisted harness commands resolve."
+      }
+    },
+    {
       "name": "proj_update",
       "description": "Update project properties (name, summary, status, tags). Archiving is human-only.",
       "parameters": {

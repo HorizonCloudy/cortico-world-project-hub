@@ -304,4 +304,34 @@ describe('审批与执行档位', () => {
     expect(proposal.status).toBe('review');
     expect(proposal.decisions).toEqual([]);
   });
+
+  it('健康探测:命令解析不到就不 spawn,探测本身不执行命令', async () => {
+    ctx.cfg.harnesses = [echoHarness(), { ...echoHarness(), id: 'ghost', label: 'Ghost', command: 'definitely-not-a-command-xyz' }];
+    const health = await svc.harnessHealth();
+    expect(health.find((entry) => entry.id === 'echo')).toMatchObject({ ok: true });
+    expect(health.find((entry) => entry.id === 'ghost')).toMatchObject({ ok: false });
+    expect(health.some((entry) => entry.id === 'cognition')).toBe(true);
+    await expect(svc.requestHarness({ harnessId: 'ghost', prompt: 'x' }, 'human')).rejects.toThrow(/命令找不到/);
+    expect(svc.harnessStatus()).toEqual([]);
+  });
+
+  it('连续失败三次后熔断冷却,不波及其他 Harness', async () => {
+    ctx.cfg.harnesses = [{ ...echoHarness(), id: 'boom', args: ['-e', 'process.exit(3)'] }];
+    ctx.cfg.executionMode = 'self-review';
+    // 失败计数在终态落盘之后才更新,所以这里循环到闸门真的关上为止。
+    let cooled = false;
+    for (let i = 0; i < 6 && !cooled; i += 1) {
+      try {
+        const run = await svc.requestHarness({ harnessId: 'boom', prompt: 'x' }, 'ai');
+        await waitFor(() => svc.harnessStatus(run.id) as HarnessRun, isTerminal);
+      } catch (error) {
+        expect(String(error)).toMatch(/冷却中/);
+        cooled = true;
+      }
+    }
+    expect(cooled).toBe(true);
+    ctx.cfg.harnesses.push(echoHarness());
+    const ok = await svc.requestHarness({ harnessId: 'echo', prompt: 'x' }, 'ai');
+    await waitFor(() => svc.harnessStatus(ok.id) as HarnessRun, isTerminal);
+  });
 });

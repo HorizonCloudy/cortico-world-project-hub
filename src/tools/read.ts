@@ -64,5 +64,7 @@ export function readTools(svc: ProjectHubService): ToolDef[] {
       }),
 
     proj_harness_status: async (args) => json(svc.harnessStatus(optStr(args, 'runId'))),
+
+    proj_harness_health: async () => json({ harnesses: await svc.harnessHealth() }),
   });
 }

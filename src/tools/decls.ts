@@ -86,6 +86,12 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
     tags: ['read'],
     parameters: schema({ runId: { type: 'string' } }),
   },
+  {
+    name: 'proj_harness_health',
+    description: 'Read-only health probe of the allowlisted harnesses: whether each command resolves on this machine, plus whether the host cognition channel is available. Does not execute anything.',
+    tags: ['read'],
+    parameters: schema({}),
+  },
 
   // ---------------------------------------------------------------- 受控写
   // 新建/加入项目是使用者的授权动作,只由人类在面板完成,不给 AI 工具。
@@ -343,6 +349,7 @@ export const PROJ_TOOL_SUMMARIES: Readonly<Record<string, { zh: string; en: stri
   proj_activity: { zh: '查看最近的审计记录。', en: 'Reads the recent audit trail.' },
   proj_harness_list: { zh: '列出人类白名单里的 Harness。', en: 'Lists human-allowlisted harnesses.' },
   proj_harness_status: { zh: '查询一次委派的状态或最近运行。', en: 'Gets one delegation run or recent runs.' },
+  proj_harness_health: { zh: '只读探测白名单 Harness 的命令是否可用。', en: 'Probes whether allowlisted harness commands resolve.' },
   proj_update: { zh: '修改项目属性(归档需人类)。', en: 'Updates project properties (archiving is human-only).' },
   proj_step_add: { zh: '给项目加一个执行步骤。', en: 'Adds an execution step.' },
   proj_step_update: { zh: '更新步骤的标题、状态或顺序。', en: 'Updates a step.' },

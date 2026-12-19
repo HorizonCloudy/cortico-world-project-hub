@@ -335,13 +335,11 @@ describe('HarnessRunner · 失败路径', () => {
     expect(after.error).toContain('宿主停止');
   });
 
-  it('命令起不来时运行落到 failed,不留 running', async () => {
+  it('命令解析不到时在派发前就拒绝,不留运行', async () => {
     const ghost: HarnessEntry = { ...ENTRIES[0]!, id: 'ghost', command: 'definitely-not-a-real-binary-xyz' };
     const runner = new HarnessRunner(makeDeps({ entries: () => [ghost], requireApproval: () => false }));
-    const run = await runner.request({ harnessId: 'ghost', prompt: 'x', requestedBy: 'ai' });
-    const done = await waitFor(() => runner.status(run.id) as HarnessRun, isTerminal);
-    expect(done.status).toBe('failed');
-    expect(done.error).toBeTruthy();
+    await expect(runner.request({ harnessId: 'ghost', prompt: 'x', requestedBy: 'ai' })).rejects.toThrow(/命令找不到/);
+    expect(runner.status()).toEqual([]);
   });
 
   it('recent(0) 返回空数组,而不是全部记录', async () => {

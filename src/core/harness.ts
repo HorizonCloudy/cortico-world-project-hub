@@ -7,6 +7,7 @@
  *
  * 运行记录持久化到 runs.json;宿主重启时 in-flight 记录标为 interrupted,不留下假运行。
  */
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
 import type { HarnessEntryConfig } from '../config.ts';
@@ -61,6 +62,33 @@ export interface HarnessDeps {
 const MAX_PROMPT = 20000;
 /** 租约清理间隔:到期后最多这么久就会被强制终止。 */
 const LEASE_SWEEP_MS = 30_000;
+
+/**
+ * 解析命令:绝对路径必须存在且是文件;裸命令名按 PATH 与(Windows 的)PATHEXT 查找。
+ * 只做静态探测,不执行任何东西。
+ */
+export async function resolveCommand(command: string): Promise<string | undefined> {
+  if (!command) return undefined;
+  if (path.isAbsolute(command)) {
+    try {
+      return (await fs.stat(command)).isFile() ? command : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const exts = process.platform === 'win32' ? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean) : [''];
+  for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, command + ext);
+      try {
+        if ((await fs.stat(candidate)).isFile()) return candidate;
+      } catch {
+        // 不在这个目录
+      }
+    }
+  }
+  return undefined;
+}
 
 export class HarnessRunner {
   private readonly deps: HarnessDeps;
@@ -159,6 +187,11 @@ export class HarnessRunner {
       throw new Error(`Harness 不在白名单:${input.harnessId}。可用:${ids.length ? ids.join(', ') : '(空,需人类在面板配置)'}`);
     }
     validateEntryTemplate(entry);
+    // 预检:命令都找不到就别 spawn,直接给人话。
+    if (entry.id !== 'cognition') {
+      const resolved = await resolveCommand(entry.command);
+      if (!resolved) throw new Error(`Harness 命令找不到:${entry.command}。请检查 command 是否正确,或它是否在 PATH 上`);
+    }
     const cwd = await this.deps.resolveCwd(entry.cwd === 'project' ? input.projectRoot : undefined);
     const selfReview = input.selfReview === true;
     const id = newId('h');
@@ -260,6 +293,9 @@ export class HarnessRunner {
     const pending = this.ledger.get(id);
     const entry = this.deps.entries().find((e) => e.id === pending.harnessId);
     if (!entry) throw new Error('该 Harness 已从白名单移除,无法执行');
+    if (entry.id !== 'cognition' && !(await resolveCommand(entry.command))) {
+      throw new Error(`Harness 命令找不到:${entry.command}。请检查 command 是否正确,或它是否在 PATH 上`);
+    }
     // 披露与执行必须一致:待审期间条目或全局参数被改过,就不能拿旧披露去批准。
     if (pending.environment) {
       const now = this.describeEnvironment(entry, pending.id, pending.environment.cwd ?? '');

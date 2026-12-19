@@ -74,6 +74,8 @@ export interface ProjectHubConfigSection {
   harnessTimeoutMs: number;
   /** Harness 输出默认上限(字节)。 */
   harnessMaxOutputBytes: number;
+  /** AI 同时占用的「待审 + 运行中」委派数上限;人类不受限。 */
+  harnessMaxActive: number;
   /** 审计日志保留天数。 */
   auditRetentionDays: number;
 }
@@ -97,6 +99,7 @@ export const PROJECT_HUB_DEFAULTS: ProjectHubConfigSection = {
   executionMode: 'require-approval',
   harnessTimeoutMs: 120000,
   harnessMaxOutputBytes: 262144,
+  harnessMaxActive: 8,
   auditRetentionDays: 30,
 };
 
@@ -223,6 +226,14 @@ export const PROJECT_HUB_CONFIG_GROUP: ConfigGroup = {
         minimum: 4096,
         maximum: 10485760,
         'x-suffix': '字节',
+        'x-hot': true,
+      },
+      'worlds.project-hub.harnessMaxActive': {
+        type: 'integer',
+        title: 'AI 并发委派上限',
+        description: 'AI 同时占用的待审 + 运行中委派数上限;人类操作不受限。',
+        minimum: 1,
+        maximum: 64,
         'x-hot': true,
       },
       'worlds.project-hub.auditRetentionDays': {

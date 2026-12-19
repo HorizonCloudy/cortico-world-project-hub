@@ -51,6 +51,9 @@ export function classifyError(error: unknown): ForgeErrorPayload {
   if (/host\.cognition|cognition 通道/.test(message)) {
     return { code: 'PROJECT_HARNESS_UNAVAILABLE', message, nextAction: '改用外部 CLI Harness,或请人类在宿主里提供认知通道' };
   }
+  if (/冷却中/.test(message)) {
+    return { code: 'PROJECT_HARNESS_COOLING', message, nextAction: '等冷却结束再试,或请人类检查该 Harness 的命令与依赖' };
+  }
   if (/频繁/.test(message)) {
     return { code: 'PROJECT_RATE_LIMITED', message, nextAction: '等一分钟再试,或减少写操作' };
   }
