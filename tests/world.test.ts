@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dryMountWorld, fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -51,6 +52,18 @@ describe('Project Hub World', () => {
     const world = PROJECT_HUB.create(ctx);
     ctx.cfg.managedDirs = ['C:/tmp/root-a'];
     const vars = await Promise.resolve(world.envPromptVars());
-    expect(vars?.['project-hub.managedRoots']).toContain('C:/tmp/root-a');
+    expect(vars?.['projectHub.managedRoots']).toContain('C:/tmp/root-a');
+  });
+
+  it('环境提示词变量名符合宿主模板语法(只含字母数字下划线与点)', async () => {
+    const world = PROJECT_HUB.create(fakeWorldContext(PROJECT_HUB, { scratchDir }));
+    const vars = (await Promise.resolve(world.envPromptVars())) ?? {};
+    // 宿主 core/template.ts 的占位符是 /\{\{\s*([\w.]+)\s*(?:\|([^}]*))?\}\}/g:连字符不会被识别。
+    for (const name of Object.keys(vars)) expect(name).toMatch(/^[\w.]+$/);
+    const file = world.webUi!('zh').promptDocs?.[0]?.path;
+    const text = await readFile(file!, 'utf8');
+    const placeholders = [...text.matchAll(/\{\{\s*([^}\s|]+)/g)].map((m) => m[1]);
+    expect(placeholders.length).toBeGreaterThan(0);
+    for (const name of placeholders) expect(vars).toHaveProperty(name);
   });
 });

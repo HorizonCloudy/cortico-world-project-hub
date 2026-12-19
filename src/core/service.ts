@@ -413,9 +413,9 @@ export class ProjectHubService {
     const cfg = this.cfg();
     const roots = cfg.managedDirs ?? [];
     return {
-      'project-hub.managedRoots': roots.length ? roots.map((r) => `「${r}」`).join('、') : '(尚未设置,人类需在「设置与安全」面板添加)',
-      'project-hub.harnessCount': String((cfg.harnesses ?? []).length),
-      'project-hub.approvalMode':
+      'projectHub.managedRoots': roots.length ? roots.map((r) => `「${r}」`).join('、') : '(尚未设置,人类需在「设置与安全」面板添加)',
+      'projectHub.harnessCount': String((cfg.harnesses ?? []).length),
+      'projectHub.approvalMode':
         cfg.executionMode === 'self-review'
           ? '自我审核(Agent 可自行审核后执行,每笔写审计回执)'
           : cfg.harnessRequireApproval !== false

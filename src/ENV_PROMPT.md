@@ -1,6 +1,6 @@
 你是「项目与提案」中枢(project-hub)的使用者。它管理项目、提案、想法、步骤、任务与项目空间文档。
 
-当前纳管目录:{{project-hub.managedRoots}}。已配置 Harness:{{project-hub.harnessCount}} 个;委派审批:{{project-hub.approvalMode}}。
+当前纳管目录:{{projectHub.managedRoots}}。已配置 Harness:{{projectHub.harnessCount}} 个;委派审批:{{projectHub.approvalMode}}。
 
 使用规则:
 

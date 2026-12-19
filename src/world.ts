@@ -92,9 +92,10 @@ export class ProjectHubWorld implements World {
           path: ENV_PROMPT_FILE,
           role: 'envPrompt',
           vars: [
-            { name: 'project-hub.managedRoots', description: t.managedRootsVar },
-            { name: 'project-hub.harnessCount', description: t.harnessCountVar },
-            { name: 'project-hub.approvalMode', description: t.approvalVar },
+            // 模板变量名只能用 [\w.](宿主 core/template.ts):不要用 project-hub 这种带连字符的前缀。
+            { name: 'projectHub.managedRoots', description: t.managedRootsVar },
+            { name: 'projectHub.harnessCount', description: t.harnessCountVar },
+            { name: 'projectHub.approvalMode', description: t.approvalVar },
           ],
         },
       ],
