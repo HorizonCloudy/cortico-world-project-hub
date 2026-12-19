@@ -95,7 +95,12 @@
 .ph-bp__note { color: var(--ph-ink-dim); font-size: 11px; }
 .ph-bp__hist { display: flex; flex-wrap: wrap; gap: 4px; }
 .ph-bp__jsonbar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
-.ph-bp__jsonarea { min-height: 150px; font-family: var(--ph-mono); font-size: 10.5px; }
+.ph-bp__codehost { display: flex; flex-direction: column; gap: 6px; }
+.ph-bp__code { border: 1px solid var(--ph-line); border-radius: 8px; overflow: hidden; background: var(--ph-sheet); }
+.ph-bp__code-head { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 8px; border-bottom: 1px solid var(--ph-line); background: var(--ph-sheet-2); }
+.ph-bp__code-title { flex: 1; color: var(--ph-ink-dim); font-size: 11px; }
+.ph-bp__code-body { margin: 0; max-height: 220px; overflow: auto; padding: 8px; font-family: var(--ph-mono); font-size: 10.5px; line-height: 1.5; white-space: pre; }
+.ph-bp__import { width: 100%; font-family: var(--ph-mono); font-size: 11px; }
 @media (max-width: 720px) {
   .ph-bp__body { flex-direction: column; }
   .ph-bp__side { width: auto; }

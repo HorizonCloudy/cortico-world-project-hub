@@ -3820,9 +3820,9 @@ function mountBlueprint(ctx) {
     toast(ctx, L('已导入,记得保存(保存时服务端会校验)', 'Imported; save to persist (the server validates on save)'), 'plain');
   }
 
-  function copyText(area) {
-    const write = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(area.value) : Promise.reject(new Error('no clipboard'));
-    write.then(() => toast(ctx, L('已复制', 'Copied'), 'plain'), () => { area.select(); toast(ctx, L('复制失败,已全选,请手动复制', 'Copy failed; text selected'), 'plain'); });
+  function copyText(text) {
+    const write = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'));
+    write.then(() => toast(ctx, L('已复制', 'Copied'), 'plain'), () => toast(ctx, L('复制失败,请手动选中', 'Copy failed; select the text manually'), 'plain'));
   }
 
   // ---- 属性面板 ----
@@ -3831,17 +3831,51 @@ function mountBlueprint(ctx) {
     side.append(h(ui, 'h3', 'ph-bp__side-title', L('属性', 'Properties')));
     if (!selected) {
       side.append(h(ui, 'p', 'ph-placeholder', L('点选节点或连线查看与编辑属性。', 'Select a node or a link to edit it.')));
+      const codeHost = h(ui, 'div', 'ph-bp__codehost');
+      const showJson = (title, value) => {
+        codeHost.replaceChildren();
+        const box = h(ui, 'div', 'ph-bp__code');
+        const head = h(ui, 'div', 'ph-bp__code-head');
+        const body = h(ui, 'pre', 'ph-bp__code-body', JSON.stringify(value, null, 2));
+        head.append(
+          h(ui, 'span', 'ph-bp__code-title', title),
+          button(ctx, L('复制', 'Copy'), 'ph-btn ph-btn--ghost ph-btn--sm', () => copyText(body.textContent || '')),
+          button(ctx, '×', 'ph-btn ph-btn--ghost ph-btn--sm', () => codeHost.replaceChildren()),
+        );
+        box.append(head, body);
+        codeHost.append(box);
+      };
+      const openImport = () => {
+        const m = openModal(ctx, L('导入蓝图', 'Import blueprint'), {});
+        const area = h(ui, 'textarea', 'ph-textarea ph-bp__import');
+        area.rows = 10;
+        area.setAttribute('aria-label', L('工作流 JSON', 'Workflow JSON'));
+        area.placeholder = L('粘贴工作流 JSON,或选择文件…', 'Paste workflow JSON, or choose a file…');
+        const file = h(ui, 'input');
+        file.type = 'file';
+        file.accept = '.json,application/json';
+        file.addEventListener('change', () => {
+          const chosen = file.files && file.files[0];
+          if (!chosen) return;
+          const reader = new FileReader();
+          reader.onload = () => { area.value = String(reader.result || ''); };
+          reader.readAsText(chosen);
+          file.value = '';
+        });
+        m.body.append(area);
+        m.body.append(button(ctx, L('选择文件…', 'Choose file…'), 'ph-btn ph-btn--outline ph-btn--sm', () => file.click()), file);
+        m.foot.append(modalActions(ui,
+          button(ctx, L('应用(导入)', 'Apply (import)'), 'ph-btn ph-btn--primary', () => { const text = area.value; m.close(); importGraph(text); }),
+          cancelButton(ctx, m, { cancel: L('取消', 'Cancel') }),
+        ));
+      };
       const row = h(ui, 'div', 'ph-bp__jsonbar');
-      const area = h(ui, 'textarea', 'ph-textarea ph-bp__jsonarea');
-      area.rows = 8;
-      area.setAttribute('aria-label', L('蓝图 JSON', 'Blueprint JSON'));
-      const fill = (value) => { area.value = JSON.stringify(value, null, 2); };
       row.append(
-        button(ctx, L('工作流 JSON', 'Workflow JSON'), 'ph-btn ph-btn--sm', () => fill({ revision: graph.revision, nodes: graph.nodes, edges: graph.edges })),
-        button(ctx, L('执行顺序', 'Execution order'), 'ph-btn ph-btn--sm', () => fill(executionOrder())),
-        button(ctx, L('复制', 'Copy'), 'ph-btn ph-btn--sm', () => copyText(area)),
+        button(ctx, L('工作流 JSON', 'Workflow JSON'), 'ph-btn ph-btn--outline ph-btn--sm', () => showJson(L('工作流 JSON', 'Workflow JSON'), { revision: graph.revision, nodes: graph.nodes, edges: graph.edges })),
+        button(ctx, L('执行顺序', 'Execution order'), 'ph-btn ph-btn--outline ph-btn--sm', () => showJson(L('执行顺序', 'Execution order'), executionOrder())),
+        button(ctx, L('导入…', 'Import…'), 'ph-btn ph-btn--outline ph-btn--sm', openImport),
       );
-      side.append(row, area, button(ctx, L('应用(导入)', 'Apply (import)'), 'ph-btn ph-btn--sm ph-btn--primary', () => importGraph(area.value)));
+      side.append(row, codeHost);
       return;
     }
     if (selected.kind === 'edge') {
