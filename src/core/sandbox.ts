@@ -4,13 +4,16 @@
  * 规则(全部 fail-closed):
  * - 目标 realpath 后必须落在项目根内,项目根又必须落在某个纳管目录内;
  * - 相对路径里不许出现 ..、盘符相对路径、UNC;绝对路径一律不受理;
- * - 命中拒止模式(密钥、VCS、依赖目录…)的路径不许读写;
+ * - Windows 上路径段里不许有冒号(那是 NTFS 备用数据流 `file::$DATA` 或盘符写法);
+ * - 命中拒止模式(密钥、VCS、依赖目录…)的路径不许读写:调用方给的写法查一遍,
+ *   解析出的规范路径(8.3 短名、大小写变体都归一成磁盘上的长名)再查一遍;
  * - 超过字节上限、含 NUL 的二进制、非 UTF-8 文本一律拒绝;
  * - 写目标不许是符号链接,父目录 realpath 后必须仍在项目根内。
  */
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, realpath as realpathCallback } from 'node:fs';
 import path from 'node:path';
+import { PROJECT_HUB_DEFAULTS } from '../config.ts';
 
 export class SandboxError extends Error {
   constructor(message: string) {
@@ -95,6 +98,37 @@ export function samePath(a: string, b: string): boolean {
   return comparable(normalizePath(a)) === comparable(normalizePath(b));
 }
 
+/** 原生 realpath 的 Promise 包装:fs.promises.realpath 没有 .native 变体,只能走回调 API。 */
+function nativeRealpath(p: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    realpathCallback.native(p, (error, resolved) => (error ? reject(error) : resolve(resolved)));
+  });
+}
+
+/**
+ * 规范绝对路径。优先用原生 realpath:它把 8.3 短名(`ENV~1`)、大小写变体、备用数据流写法
+ * 都归一成磁盘上的长名。原生解析不了时(部分网络盘、虚拟盘)退回 JS 实现——那是改造前的行为,
+ * 不会更松。两者都失败就抛出,由调用方按「不存在」处理。
+ */
+export async function canonicalPath(p: string): Promise<string> {
+  try {
+    return normalizePath(await nativeRealpath(p));
+  } catch {
+    return normalizePath(await fs.realpath(p));
+  }
+}
+
+/** 单文件上限:只有有限正数才算数。0、负数、NaN、非数字都是坏配置,一律回落到默认值——
+ *  否则 NaN 与字符串的比较恒为 false,等于没有上限。 */
+function effectiveMaxFileBytes(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : PROJECT_HUB_DEFAULTS.maxFileBytes;
+}
+
+/** 相对某个根的 POSIX 风格相对路径。 */
+function relativePosix(root: string, target: string): string {
+  return path.relative(root, target).split(path.sep).join('/');
+}
+
 function globToRegExp(pattern: string): RegExp {
   const body = pattern
     .split('*')
@@ -115,19 +149,19 @@ export class Sandbox {
   constructor(opts: SandboxOptions) {
     this.roots = (opts.roots ?? []).filter((r) => typeof r === 'string' && r.trim()).map(normalizePath);
     this.deny = (opts.denyPatterns ?? DEFAULT_DENY_PATTERNS).map(globToRegExp);
-    this.maxFileBytes = opts.maxFileBytes ?? 262144;
+    this.maxFileBytes = effectiveMaxFileBytes(opts.maxFileBytes);
   }
 
   get rootCount(): number {
     return this.roots.length;
   }
 
-  /** 现存的纳管根(realpath 后)。缺失的根被忽略,不会回退到别处。 */
+  /** 现存的纳管根(规范路径)。缺失的根被忽略,不会回退到别处。 */
   async existingRoots(): Promise<string[]> {
     const out: string[] = [];
     for (const root of this.roots) {
       try {
-        const real = normalizePath(await fs.realpath(root));
+        const real = await canonicalPath(root);
         const st = await fs.stat(real);
         if (st.isDirectory()) out.push(real);
       } catch {
@@ -143,12 +177,12 @@ export class Sandbox {
     return roots[0]!;
   }
 
-  /** 项目根必须存在、是目录、realpath 后落在某个纳管根内。 */
+  /** 项目根必须存在、是目录、规范路径落在某个纳管根内。 */
   async resolveProjectRoot(projectRoot: string): Promise<string> {
     if (typeof projectRoot !== 'string' || !projectRoot.trim()) throw new SandboxError('项目根目录为空');
     let real: string;
     try {
-      real = normalizePath(await fs.realpath(projectRoot));
+      real = await canonicalPath(projectRoot);
     } catch {
       throw new SandboxError(`项目根目录不存在或不可读:${projectRoot}`);
     }
@@ -171,6 +205,11 @@ export class Sandbox {
     if (path.isAbsolute(rel)) throw new SandboxError('请使用相对项目根的路径,不要用绝对路径');
     const segments = rel.split(/[\\/]+/).filter((s) => s && s !== '.');
     if (segments.includes('..')) throw new SandboxError('拒绝包含 .. 的路径');
+    // Windows 的文件名里不许有冒号:冒号只可能是 NTFS 备用数据流(`.env::$DATA`、`file:stream`,
+    // 读到的就是拒止文件本身)或盘符写法。非 Windows 平台冒号是合法文件名字符,所以只在 win32 上拒绝。
+    if (isWin && segments.some((s) => s.includes(':'))) {
+      throw new SandboxError('拒绝含冒号的路径段(Windows 上是备用数据流或盘符写法)');
+    }
   }
 
   private denyReason(rel: string): string | null {
@@ -182,12 +221,13 @@ export class Sandbox {
     return null;
   }
 
-  private assertAllowed(rel: string): void {
+  /** shown 是回给调用方看的写法;默认就是 rel 本身。 */
+  private assertAllowed(rel: string, shown: string = rel): void {
     const denied = this.denyReason(rel);
-    if (denied) throw new SandboxError(`路径命中拒止规则(${denied}),不允许访问:${rel}`);
+    if (denied) throw new SandboxError(`路径命中拒止规则(${denied}),不允许访问:${shown}`);
   }
 
-  /** 已存在路径的公共校验:realpath 后仍在项目根内。 */
+  /** 已存在路径的公共校验:规范路径仍在项目根内,且按规范路径复查不命中拒止表。 */
   private async resolveExisting(projectRoot: string, rel: string): Promise<ResolvedFile & { isFile: boolean; isDirectory: boolean }> {
     const root = await this.resolveProjectRoot(projectRoot);
     this.assertRelative(rel);
@@ -196,15 +236,19 @@ export class Sandbox {
     if (!isPathInside(root, candidate)) throw new SandboxError('路径解析后越出项目根,已拒绝');
     let real: string;
     try {
-      real = normalizePath(await fs.realpath(candidate));
+      real = await canonicalPath(candidate);
     } catch {
       throw new SandboxError(`路径不存在:${rel}`);
     }
     if (!isPathInside(root, real)) throw new SandboxError('路径经符号链接解析后逃出项目根,已拒绝');
+    // 第二道拒止检查针对规范路径:调用方给的写法(`ENV~1`、`.ENV`、拒止目录的短名)解析后才是磁盘上的真名,
+    // 只查原始写法会放过拒止文件的别名。
+    const canonicalRel = relativePosix(root, real);
+    this.assertAllowed(canonicalRel, rel);
     const st = await fs.stat(real);
     return {
       absolute: real,
-      relative: path.relative(root, real).split(path.sep).join('/'),
+      relative: canonicalRel,
       root,
       isFile: st.isFile(),
       isDirectory: st.isDirectory(),
@@ -225,7 +269,11 @@ export class Sandbox {
     return { absolute: resolved.absolute, relative: resolved.relative, root: resolved.root };
   }
 
-  /** 写路径:父目录必须存在(或按需创建)且解析后仍在项目根内;目标不许是符号链接。 */
+  /**
+   * 写路径:父目录必须存在(或按需创建)且解析后仍在项目根内;目标不许是符号链接。
+   * 拒止表查两遍:目标还不存在时父目录已是规范的,连同调用方给的文件名一起查;
+   * 目标已存在时再按它的规范路径查(`SECRET~1.JSO` 写的其实是 secrets_prod.json)。
+   */
   async resolveForWrite(projectRoot: string, rel: string, opts?: { createParents?: boolean }): Promise<ResolvedFile> {
     const root = await this.resolveProjectRoot(projectRoot);
     this.assertRelative(rel);
@@ -236,23 +284,33 @@ export class Sandbox {
     if (opts?.createParents) await fs.mkdir(dir, { recursive: true });
     let realDir: string;
     try {
-      realDir = normalizePath(await fs.realpath(dir));
+      realDir = await canonicalPath(dir);
     } catch {
       throw new SandboxError(`父目录不存在:${path.dirname(rel)}`);
     }
     if (!isPathInside(root, realDir)) throw new SandboxError('父目录经符号链接解析后逃出项目根,已拒绝');
     const target = path.join(realDir, path.basename(candidate));
+    this.assertAllowed(relativePosix(root, target), rel);
+    let absolute = target;
     try {
       const lst = await fs.lstat(target);
       if (lst.isSymbolicLink()) throw new SandboxError('目标是符号链接,拒绝写入');
       if (lst.isDirectory()) throw new SandboxError('目标是目录,不能当文件写');
-      const real = normalizePath(await fs.realpath(target));
+      let real: string;
+      try {
+        real = await canonicalPath(target);
+      } catch {
+        // lstat 刚确认它存在却取不到规范路径:无法确认写的是哪个文件,不放行。
+        throw new SandboxError(`无法确认目标路径的真实位置,拒绝写入:${rel}`);
+      }
       if (!isPathInside(root, real)) throw new SandboxError('目标经符号链接解析后逃出项目根,已拒绝');
+      this.assertAllowed(relativePosix(root, real), rel);
+      absolute = real;
     } catch (error) {
       if (error instanceof SandboxError) throw error;
-      // ENOENT:新文件,父目录已核过。
+      // ENOENT:新文件,父目录与文件名已核过。
     }
-    return { absolute: target, relative: path.relative(root, target).split(path.sep).join('/'), root };
+    return { absolute, relative: relativePosix(root, absolute), root };
   }
 
   /** 读 UTF-8 文本;二进制、非 UTF-8、超限都拒绝。 */
@@ -299,7 +357,7 @@ export class Sandbox {
     await fs.writeFile(tmp, data);
     try {
       // TOCTOU 复检:realpath 检查之后、rename 之前,父目录或目标可能被换成链接。
-      const realParent = normalizePath(await fs.realpath(path.dirname(resolved.absolute)));
+      const realParent = await canonicalPath(path.dirname(resolved.absolute));
       if (!isPathInside(resolved.root, realParent)) {
         throw new SandboxError('写入前复检失败:父目录已逃出项目根,已中止');
       }
@@ -335,7 +393,11 @@ export class Sandbox {
     return out;
   }
 
-  /** 在项目根内按行搜索文本;跳过拒止路径、二进制与非 UTF-8 文件。 */
+  /**
+   * 在项目根内按行搜索文本;跳过拒止路径、二进制与非 UTF-8 文件。
+   * 拒止判断用的是规范名:根与起始目录都经 canonicalPath 取过,目录链上每一步的 readdir 给的
+   * 也是磁盘上的长名,所以这里的 rel 与 resolveExisting 复查用的是同一套名字。
+   */
   async searchText(
     projectRoot: string,
     query: string,
@@ -366,7 +428,7 @@ export class Sandbox {
       for (const entry of entries) {
         if (opts?.signal?.aborted) throw new SandboxError('操作已取消');
         const abs = path.join(dir, entry.name);
-        const rel = path.relative(root, abs).split(path.sep).join('/');
+        const rel = relativePosix(root, abs);
         if (this.denyReason(rel)) continue;
         if (entry.isDirectory()) {
           if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
