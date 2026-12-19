@@ -37,10 +37,10 @@ describe('Project Hub World', () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  it('webUi 声明四个面板、一个配置组与环境提示词', () => {
+  it('webUi 声明五个面板、一个配置组与环境提示词', () => {
     const world = PROJECT_HUB.create(fakeWorldContext(PROJECT_HUB, { scratchDir }));
     const decl = world.webUi!('zh');
-    expect(decl.panels?.map((p) => p.id)).toEqual(['overview', 'project', 'delegate', 'settings']);
+    expect(decl.panels?.map((p) => p.id)).toEqual(['overview', 'project', 'blueprint', 'delegate', 'settings']);
     expect(decl.config).toHaveLength(1);
     expect(decl.promptDocs?.[0]?.role).toBe('envPrompt');
     expect(typeof decl.invoke).toBe('function');

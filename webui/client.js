@@ -3343,10 +3343,679 @@ function mountSettings(ctx) {
   void load();
 }
 
+// ---------------------------------------------------------------------------
+// 蓝图面板:每项目一张节点图。执行在服务端(src/core/blueprint.ts),这里只做编辑与展示。
+// ---------------------------------------------------------------------------
+
+const BP_SVG = 'http://www.w3.org/2000/svg';
+const BP_KINDS = ['start', 'text', 'document', 'analysis', 'task', 'proposal', 'harness', 'output'];
+const BP_NODE_W = 168;
+const BP_PORT_Y = 28;
+
+function mountBlueprint(ctx) {
+  const ui = ctx.ui;
+  const zh = /^zh/i.test(String(ctx.language || ''));
+  const L = (a, b) => (zh ? a : b);
+  const t = makeText(zh);
+  const doc = ctx.root.ownerDocument;
+  const panel = h(ui, 'div', 'ph-panel ph-bp');
+  ctx.root.replaceChildren(panel);
+  const closestOf = (target, sel) => (target && target.closest ? target.closest(sel) : null);
+
+  const kindLabel = (kind) => ({
+    start: L('开始', 'Start'),
+    text: L('文本', 'Text'),
+    document: L('文档', 'Document'),
+    analysis: L('AI 分析', 'AI analysis'),
+    task: L('任务', 'Task'),
+    proposal: L('提案', 'Proposal'),
+    harness: L('Harness', 'Harness'),
+    output: L('输出', 'Output'),
+  })[kind] || kind;
+  const statusLabel = (value) => ({
+    running: L('运行中', 'running'),
+    waiting: L('等待批准', 'waiting'),
+    failed: L('失败', 'failed'),
+    cancelled: L('已取消', 'cancelled'),
+    succeeded: L('成功', 'succeeded'),
+    interrupted: L('已中断', 'interrupted'),
+  })[value] || String(value || '');
+
+  let projects = [];
+  let projectId = '';
+  let graph = { revision: 0, nodes: [], edges: [] };
+  let choices = { proposals: [], harnesses: [] };
+  let status = null;
+  let history = [];
+  let selected = null;
+  let dirty = false;
+  let seq = 0;
+  let view = { x: 16, y: 16, k: 0.9 };
+  let drag = null;
+  let pan = null;
+  let linking = null;
+  let tempPath = null;
+  let hoverPort = null;
+  let pollTimer = null;
+  const nodeEls = new Map();
+  const edgeEls = new Map();
+  const edgeIndex = new Map();
+
+  const byId = (id) => graph.nodes.find((node) => node.id === id);
+  const edgeKey = (edge) => `${edge.from}->${edge.to}`;
+
+  // ---- 骨架 ----
+  const bar = h(ui, 'div', 'ph-bp__bar');
+  const projectSelect = selectInput(ui, [], '', 'ph-select--sm', () => { void onProjectChange(); });
+  projectSelect.setAttribute('aria-label', L('项目', 'Project'));
+  const kindSelect = selectInput(ui, BP_KINDS.map((kind) => ({ value: kind, label: kindLabel(kind) })), 'text', 'ph-select--sm', null);
+  kindSelect.setAttribute('aria-label', L('要添加的节点类型', 'Node kind to add'));
+  const saveBtn = button(ctx, L('保存', 'Save'), 'ph-btn ph-btn--primary ph-btn--sm', () => void saveGraph());
+  const validateBtn = button(ctx, L('校验', 'Validate'), 'ph-btn ph-btn--outline ph-btn--sm', () => void validateGraph());
+  const runBtn = button(ctx, L('运行', 'Run'), 'ph-btn ph-btn--primary ph-btn--sm', () => void runGraph());
+  const stopBtn = button(ctx, L('停止', 'Stop'), 'ph-btn ph-btn--outline ph-btn--sm', () => void cancelRun());
+  stopBtn.disabled = true;
+  const statsEl = h(ui, 'span', 'ph-bp__stats');
+  bar.append(
+    projectSelect,
+    kindSelect,
+    button(ctx, L('添加节点', 'Add node'), 'ph-btn ph-btn--outline ph-btn--sm', () => {
+      const rect = canvas.getBoundingClientRect();
+      const point = toWorld(rect.left + canvas.clientWidth / 2, rect.top + canvas.clientHeight / 2);
+      addNodeAt(kindSelect.value, point.x, point.y);
+    }),
+    saveBtn,
+    validateBtn,
+    runBtn,
+    stopBtn,
+    button(ctx, L('刷新', 'Refresh'), 'ph-btn ph-btn--ghost ph-btn--sm', () => void onProjectChange()),
+    statsEl,
+  );
+
+  const body = h(ui, 'div', 'ph-bp__body');
+  const canvas = h(ui, 'div', 'ph-bp__canvas');
+  const svg = doc.createElementNS(BP_SVG, 'svg');
+  svg.setAttribute('class', 'ph-bp__edges');
+  const edgeLayer = doc.createElementNS(BP_SVG, 'g');
+  svg.append(edgeLayer);
+  const nodeLayer = h(ui, 'div', 'ph-bp__nodes');
+  const hint = h(ui, 'div', 'ph-bp__hint', L('拖动空白平移 · 滚轮缩放 · 从端口拖线 · Delete 删除 · 双击空白添加。运行需要:一个开始节点、至少一个输出节点、全图连通且无环。', 'Drag to pan · wheel to zoom · drag from ports · Delete to remove · double-click to add. To run: one start node, at least one output node, fully connected, no cycles.'));
+  canvas.append(svg, nodeLayer, hint);
+  const side = h(ui, 'aside', 'ph-bp__side');
+  side.setAttribute('aria-label', L('属性面板', 'Properties'));
+  body.append(canvas, side);
+  const strip = h(ui, 'div', 'ph-bp__strip');
+  panel.append(bar, body, strip);
+
+  // ---- 数据 ----
+  function syncSeq() {
+    for (const node of graph.nodes) {
+      const found = /^n(\d+)$/.exec(String(node.id));
+      if (found) seq = Math.max(seq, Number(found[1]));
+    }
+  }
+
+  function nextId() {
+    let id;
+    do { id = `n${++seq}`; } while (byId(id));
+    return id;
+  }
+
+  async function invoke(method, ...args) {
+    if (!projectId) {
+      toast(ctx, L('先选择一个项目', 'Pick a project first'), 'plain');
+      return undefined;
+    }
+    return call(ctx, t, method, [projectId, ...args]);
+  }
+
+  async function loadProjects() {
+    projects = (await call(ctx, t, 'list', [])) || [];
+    projectSelect.replaceChildren(...projects.map((project) => {
+      const option = h(ui, 'option', null, project.name);
+      option.value = project.id;
+      return option;
+    }));
+    if (!projects.some((project) => project.id === projectId)) projectId = projects[0] ? projects[0].id : '';
+    projectSelect.value = projectId;
+  }
+
+  async function onProjectChange() {
+    projectId = projectSelect.value;
+    selected = null;
+    status = null;
+    history = [];
+    dirty = false;
+    stopPoll();
+    await Promise.all([loadGraph(), loadChoices(), loadStatus(), loadHistory()]);
+  }
+
+  async function loadGraph() {
+    const next = await invoke('get');
+    if (!next) return;
+    graph = next;
+    syncSeq();
+    render();
+    fitView();
+  }
+
+  async function loadChoices() {
+    const next = await invoke('options');
+    if (!next) return;
+    choices = next;
+    renderInspector();
+  }
+
+  async function loadStatus() {
+    status = await invoke('status');
+    renderStatus();
+    if (status && ['running', 'waiting'].includes(status.status)) startPoll();
+  }
+
+  async function loadHistory() {
+    history = (await invoke('history')) || [];
+    renderStatus();
+  }
+
+  async function saveGraph() {
+    const next = await invoke('save', graph);
+    if (!next) return;
+    graph = next;
+    dirty = false;
+    render();
+    toast(ctx, L('已保存', 'Saved'), 'plain');
+  }
+
+  async function validateGraph() {
+    const ids = await invoke('validate', graph);
+    if (!ids) return;
+    toast(ctx, L(`校验通过:${ids.length} 个节点`, `Valid: ${ids.length} nodes`), 'plain');
+  }
+
+  async function runGraph() {
+    if (dirty) {
+      toast(ctx, L('先保存再运行', 'Save before running'), 'plain');
+      return;
+    }
+    const run = await invoke('run', graph.revision);
+    if (!run) return;
+    status = run;
+    renderStatus();
+    startPoll();
+  }
+
+  async function cancelRun() {
+    if (!status) return;
+    const ok = await invoke('cancel', status.id);
+    if (ok) toast(ctx, L('已请求停止', 'Stop requested'), 'plain');
+  }
+
+  // ---- 轮询:只在面板还挂着时继续,不留下裸定时器 ----
+  function stopPoll() {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  }
+
+  function startPoll() {
+    stopPoll();
+    const tick = async () => {
+      pollTimer = null;
+      if (!ctx.root.isConnected) return;
+      const next = await quiet(ctx, 'status', [projectId], null);
+      if (next) { status = next; renderStatus(); }
+      if (next && ['running', 'waiting'].includes(next.status)) pollTimer = setTimeout(tick, 900);
+    };
+    pollTimer = setTimeout(tick, 400);
+  }
+
+  // ---- 图操作 ----
+  function addNodeAt(type, x, y) {
+    const node = { id: nextId(), type, x: Math.round(x), y: Math.round(y), value: '' };
+    if (type === 'harness' && choices.harnesses[0]) node.harnessId = choices.harnesses[0].id;
+    graph.nodes.push(node);
+    dirty = true;
+    render();
+    select({ kind: 'node', id: node.id });
+  }
+
+  function deleteNode(id) {
+    graph.nodes = graph.nodes.filter((node) => node.id !== id);
+    graph.edges = graph.edges.filter((edge) => edge.from !== id && edge.to !== id);
+    if (selected && selected.kind === 'node' && selected.id === id) selected = null;
+    dirty = true;
+    render();
+  }
+
+  function deleteEdge(key) {
+    graph.edges = graph.edges.filter((edge) => edgeKey(edge) !== key);
+    if (selected && selected.kind === 'edge' && selected.id === key) selected = null;
+    dirty = true;
+    render();
+  }
+
+  function deleteSelection() {
+    if (!selected) return;
+    if (selected.kind === 'node') deleteNode(selected.id);
+    else deleteEdge(selected.id);
+  }
+
+  function cycleWith(from, to) {
+    const adj = new Map();
+    for (const edge of graph.edges) {
+      if (!adj.has(edge.from)) adj.set(edge.from, []);
+      adj.get(edge.from).push(edge.to);
+    }
+    const stack = [to];
+    const seen = new Set();
+    while (stack.length) {
+      const current = stack.pop();
+      if (current === from) return true;
+      if (seen.has(current)) continue;
+      seen.add(current);
+      for (const next of adj.get(current) || []) stack.push(next);
+    }
+    return false;
+  }
+
+  function connect(from, to) {
+    if (from === to) { logLine(L('不能连到自己', 'Cannot link a node to itself'), true); return; }
+    if (graph.edges.some((edge) => edge.from === from && edge.to === to)) { logLine(L('这条连线已存在', 'That link already exists'), true); return; }
+    if (cycleWith(from, to)) { logLine(L('这条连线会让图成环,已拒绝', 'That link would create a cycle'), true); return; }
+    graph.edges.push({ from, to });
+    dirty = true;
+    render();
+  }
+
+  // ---- 渲染 ----
+  function render() {
+    nodeLayer.replaceChildren();
+    edgeLayer.replaceChildren();
+    nodeEls.clear();
+    edgeEls.clear();
+    edgeIndex.clear();
+    for (const edge of graph.edges) {
+      const key = edgeKey(edge);
+      const path = doc.createElementNS(BP_SVG, 'path');
+      path.setAttribute('class', 'ph-bp__edge');
+      path.dataset.id = key;
+      edgeEls.set(key, path);
+      edgeLayer.append(path);
+      for (const id of [edge.from, edge.to]) {
+        if (!edgeIndex.has(id)) edgeIndex.set(id, new Set());
+        edgeIndex.get(id).add(key);
+      }
+    }
+    for (const node of graph.nodes) {
+      const dom = nodeEl(node);
+      nodeEls.set(node.id, dom);
+      nodeLayer.append(dom);
+    }
+    for (const edge of graph.edges) updateEdge(edge);
+    syncSelection();
+    stats();
+    renderInspector();
+  }
+
+  function nodeEl(node) {
+    const dom = h(ui, 'div', 'ph-bp__node');
+    dom.dataset.id = node.id;
+    dom.dataset.type = node.type;
+    dom.style.left = `${node.x}px`;
+    dom.style.top = `${node.y}px`;
+    const head = h(ui, 'div', 'ph-bp__head');
+    head.append(h(ui, 'span', 'ph-bp__dot'), h(ui, 'span', 'ph-bp__title', kindLabel(node.type)));
+    const del = h(ui, 'button', 'ph-bp__del', '×');
+    del.type = 'button';
+    del.setAttribute('aria-label', L('删除节点', 'Delete node'));
+    head.append(del);
+    const meta = h(ui, 'div', 'ph-bp__meta', node.value || (node.harnessId ? `Harness: ${node.harnessId}` : ''));
+    const inPort = h(ui, 'div', 'ph-bp__port ph-bp__port--in');
+    inPort.dataset.port = 'in';
+    const outPort = h(ui, 'div', 'ph-bp__port ph-bp__port--out');
+    outPort.dataset.port = 'out';
+    dom.append(head, meta, inPort, outPort, h(ui, 'span', 'ph-bp__status'));
+    return dom;
+  }
+
+  function updateEdge(edge) {
+    const from = byId(edge.from);
+    const to = byId(edge.to);
+    const path = edgeEls.get(edgeKey(edge));
+    if (!from || !to || !path) return;
+    const x1 = from.x + BP_NODE_W;
+    const y1 = from.y + BP_PORT_Y;
+    const x2 = to.x;
+    const y2 = to.y + BP_PORT_Y;
+    const dx = Math.max(30, Math.min(140, Math.abs(x2 - x1) * 0.6));
+    path.setAttribute('d', `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+  }
+
+  function updateEdgesFor(nodeId) {
+    for (const key of edgeIndex.get(nodeId) || []) {
+      const edge = graph.edges.find((item) => edgeKey(item) === key);
+      if (edge) updateEdge(edge);
+    }
+  }
+
+  function stats() {
+    const suffix = dirty ? L(' · 未保存', ' · unsaved') : '';
+    statsEl.textContent = L(`节点 ${graph.nodes.length} · 连线 ${graph.edges.length} · 版本 ${graph.revision}${suffix}`, `${graph.nodes.length} nodes · ${graph.edges.length} edges · rev ${graph.revision}${suffix}`);
+  }
+
+  function applyView() {
+    nodeLayer.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
+    edgeLayer.setAttribute('transform', `translate(${view.x} ${view.y}) scale(${view.k})`);
+    canvas.style.backgroundSize = `${24 * view.k}px ${24 * view.k}px`;
+    canvas.style.backgroundPosition = `${view.x}px ${view.y}px`;
+  }
+
+  function fitView() {
+    if (!graph.nodes.length) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const minX = Math.min(...graph.nodes.map((node) => node.x));
+    const minY = Math.min(...graph.nodes.map((node) => node.y));
+    const maxX = Math.max(...graph.nodes.map((node) => node.x + BP_NODE_W));
+    const maxY = Math.max(...graph.nodes.map((node) => node.y + 60));
+    const pad = 24;
+    const k = Math.min(1, Math.max(0.3, Math.min((rect.width - pad * 2) / (maxX - minX), (rect.height - pad * 2) / (maxY - minY))));
+    view = { k, x: pad - minX * k + Math.max(0, (rect.width - pad * 2 - (maxX - minX) * k) / 2), y: pad - minY * k };
+    applyView();
+  }
+
+  function select(selection) {
+    selected = selection;
+    syncSelection();
+    renderInspector();
+  }
+
+  function syncSelection() {
+    for (const [id, dom] of nodeEls) dom.classList.toggle('is-selected', !!selected && selected.kind === 'node' && selected.id === id);
+    for (const [id, path] of edgeEls) path.classList.toggle('is-selected', !!selected && selected.kind === 'edge' && selected.id === id);
+  }
+
+  // ---- 属性面板 ----
+  function renderInspector() {
+    side.replaceChildren();
+    side.append(h(ui, 'h3', 'ph-bp__side-title', L('属性', 'Properties')));
+    if (!selected) {
+      side.append(h(ui, 'p', 'ph-placeholder', L('点选节点或连线查看与编辑属性。', 'Select a node or a link to edit it.')));
+      return;
+    }
+    if (selected.kind === 'edge') {
+      side.append(h(ui, 'div', 'ph-mono ph-bp__tiny', selected.id.replace('->', ' → ')));
+      side.append(button(ctx, L('删除连线', 'Delete link'), 'ph-btn ph-btn--sm ph-btn--danger', () => deleteEdge(selected.id)));
+      return;
+    }
+    const node = byId(selected.id);
+    if (!node) { selected = null; renderInspector(); return; }
+    const typeSelect = selectInput(ui, BP_KINDS.map((kind) => ({ value: kind, label: kindLabel(kind) })), node.type, '', (value) => {
+      node.type = value;
+      if (value === 'harness' && !node.harnessId && choices.harnesses[0]) node.harnessId = choices.harnesses[0].id;
+      dirty = true;
+      render();
+    });
+    const valueInput = h(ui, 'textarea', 'ph-textarea');
+    valueInput.value = node.value || '';
+    valueInput.rows = 3;
+    valueInput.placeholder = L('节点参数:文本、文档路径、任务标题、提案标题…', 'Node parameter: text, document path, task or proposal title…');
+    valueInput.addEventListener('input', () => {
+      node.value = valueInput.value;
+      dirty = true;
+      const meta = nodeEls.get(node.id) ? nodeEls.get(node.id).querySelector('.ph-bp__meta') : null;
+      if (meta) meta.textContent = node.value || (node.harnessId ? `Harness: ${node.harnessId}` : '');
+      stats();
+    });
+    side.append(field(ui, L('类型', 'Kind'), typeSelect), field(ui, L('参数', 'Parameter'), valueInput));
+    if (node.type === 'harness') {
+      const options = choices.harnesses.length ? choices.harnesses.map((item) => ({ value: item.id, label: item.label })) : [{ value: '', label: L('还没有登记 Harness', 'No harness registered') }];
+      side.append(field(ui, 'Harness', selectInput(ui, options, node.harnessId || '', '', (value) => { node.harnessId = value || undefined; dirty = true; render(); })));
+    }
+    if (node.type === 'harness' || node.type === 'analysis') {
+      const options = [{ value: '', label: L('(不关联)', '(none)') }, ...choices.proposals.map((item) => ({ value: item.id, label: item.title }))];
+      side.append(field(ui, L('关联提案(可选)', 'Linked proposal (optional)'), selectInput(ui, options, node.proposalId || '', '', (value) => { node.proposalId = value || undefined; dirty = true; })));
+    }
+    const pos = h(ui, 'div', 'ph-bp__kv');
+    pos.append(h(ui, 'span', null, L('位置', 'Position')), h(ui, 'span', 'ph-mono', `${Math.round(node.x)}, ${Math.round(node.y)}`));
+    side.append(pos, button(ctx, L('删除节点', 'Delete node'), 'ph-btn ph-btn--sm ph-btn--danger', () => deleteNode(node.id)));
+  }
+
+  // ---- 运行状态 ----
+  function logLine(text, bad) {
+    const line = h(ui, 'div', bad ? 'ph-bp__err' : 'ph-bp__note', text);
+    strip.append(line);
+  }
+
+  function renderStatus() {
+    strip.replaceChildren();
+    const head = h(ui, 'div', 'ph-bp__strip-head');
+    head.append(h(ui, 'span', 'ph-bp__strip-title', L('运行', 'Run')));
+    if (status) {
+      const tone = status.status === 'succeeded' ? 'ok' : status.status === 'failed' ? 'bad' : status.status === 'waiting' ? 'warn' : 'neutral';
+      head.append(badge(ui, statusLabel(status.status), tone));
+      head.append(h(ui, 'span', 'ph-mono ph-bp__tiny', `${status.id} · ${L('版本', 'rev')} ${status.revision}${status.delegated ? ` · ${status.delegated}` : ''}`));
+    } else {
+      head.append(h(ui, 'span', 'ph-copy', L('还没有运行记录。', 'No runs yet.')));
+    }
+    strip.append(head);
+    if (status && status.error) strip.append(h(ui, 'div', 'ph-bp__err', status.error));
+    if (status && status.output) strip.append(h(ui, 'pre', 'ph-bp__out', status.output));
+    if (history.length) {
+      const list = h(ui, 'div', 'ph-bp__hist');
+      for (const run of history.slice(0, 6)) {
+        list.append(button(ctx, `${fmtClock(ctx, run.at)} · ${statusLabel(run.status)}`, 'ph-btn ph-btn--ghost ph-btn--sm', () => { status = run; renderStatus(); }));
+      }
+      strip.append(list);
+    }
+    stopBtn.disabled = !status || !['running', 'waiting'].includes(status.status);
+    paintRun();
+  }
+
+  function paintRun() {
+    for (const dom of nodeEls.values()) dom.classList.remove('is-running', 'is-done', 'is-waiting', 'is-failed');
+    if (!status) return;
+    for (const id of status.completed || []) {
+      const dom = nodeEls.get(id);
+      if (dom) dom.classList.add('is-done');
+    }
+    const current = status.current ? nodeEls.get(status.current) : null;
+    if (current) current.classList.add(status.status === 'waiting' ? 'is-waiting' : status.status === 'running' ? 'is-running' : 'is-failed');
+  }
+
+  // ---- 画布交互 ----
+  const toWorld = (clientX, clientY) => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: (clientX - rect.left - view.x) / view.k, y: (clientY - rect.top - view.y) / view.k };
+  };
+  const portPoint = (nodeId, side) => {
+    const node = byId(nodeId);
+    if (!node) return { x: 0, y: 0 };
+    return { x: side === 'out' ? node.x + BP_NODE_W : node.x, y: node.y + BP_PORT_Y };
+  };
+  const curve = (x1, y1, x2, y2) => {
+    const dx = Math.max(30, Math.min(140, Math.abs(x2 - x1) * 0.6));
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  };
+
+  function startDrag(id, event) {
+    const node = byId(id);
+    if (!node) return;
+    const point = toWorld(event.clientX, event.clientY);
+    drag = { id, dx: point.x - node.x, dy: point.y - node.y };
+    event.preventDefault();
+  }
+
+  function moveDrag(event) {
+    const node = byId(drag.id);
+    if (!node) return;
+    const point = toWorld(event.clientX, event.clientY);
+    node.x = Math.round((point.x - drag.dx) / 4) * 4;
+    node.y = Math.round((point.y - drag.dy) / 4) * 4;
+    const dom = nodeEls.get(node.id);
+    if (dom) { dom.style.left = `${node.x}px`; dom.style.top = `${node.y}px`; }
+    updateEdgesFor(node.id);
+    dirty = true;
+    stats();
+  }
+
+  function startPan(event) {
+    pan = { sx: event.clientX, sy: event.clientY, ox: view.x, oy: view.y };
+    canvas.classList.add('is-panning');
+  }
+
+  function movePan(event) {
+    view.x = pan.ox + (event.clientX - pan.sx);
+    view.y = pan.oy + (event.clientY - pan.sy);
+    applyView();
+  }
+
+  /** 从任一端拖线:抓住的一端断开,另一端留在原处跟着指针走。 */
+  function startLink(nodeId, side, event) {
+    linking = { fixed: { node: nodeId, side }, detached: null, startX: event.clientX, startY: event.clientY, active: false, origin: nodeId };
+  }
+
+  function activateLink() {
+    if (!linking) return;
+    linking.active = true;
+    const attached = linking.fixed.side === 'out'
+      ? [...graph.edges].reverse().find((edge) => edge.from === linking.fixed.node)
+      : [...graph.edges].reverse().find((edge) => edge.to === linking.fixed.node);
+    if (attached) {
+      linking.detached = attached;
+      linking.fixed = linking.fixed.side === 'out' ? { node: attached.to, side: 'in' } : { node: attached.from, side: 'out' };
+      graph.edges = graph.edges.filter((edge) => edge !== attached);
+      render();
+    }
+    const temp = doc.createElementNS(BP_SVG, 'path');
+    temp.setAttribute('class', 'ph-bp__edge is-temp');
+    edgeLayer.append(temp);
+    tempPath = temp;
+    panel.classList.add('is-linking');
+  }
+
+  function moveLinking(event) {
+    if (!linking) return;
+    if (!linking.active) {
+      if (Math.hypot(event.clientX - linking.startX, event.clientY - linking.startY) < 4) return;
+      activateLink();
+    }
+    if (!tempPath) return;
+    const point = toWorld(event.clientX, event.clientY);
+    const anchor = portPoint(linking.fixed.node, linking.fixed.side);
+    tempPath.setAttribute('d', linking.fixed.side === 'out' ? curve(anchor.x, anchor.y, point.x, point.y) : curve(point.x, point.y, anchor.x, anchor.y));
+    const hit = closestOf(document.elementFromPoint(event.clientX, event.clientY), '.ph-bp__port');
+    const want = linking.fixed.side === 'out' ? 'in' : 'out';
+    const next = hit && hit.dataset.port === want ? hit : null;
+    if (hoverPort === next) return;
+    if (hoverPort) hoverPort.classList.remove('is-hover');
+    hoverPort = next;
+    if (next) next.classList.add('is-hover');
+  }
+
+  function cleanupLink() {
+    if (hoverPort) { hoverPort.classList.remove('is-hover'); hoverPort = null; }
+    if (tempPath) tempPath.remove();
+    tempPath = null;
+    linking = null;
+    panel.classList.remove('is-linking');
+  }
+
+  function endLinking(event) {
+    if (!linking) return;
+    if (!linking.active) { linking = null; return; }
+    const moved = event ? Math.hypot(event.clientX - linking.startX, event.clientY - linking.startY) : 0;
+    const target = event ? document.elementFromPoint(event.clientX, event.clientY) : null;
+    const nodeDom = closestOf(target, '.ph-bp__node');
+    const targetId = nodeDom ? nodeDom.dataset.id : null;
+    const detached = linking.detached;
+    const fixed = linking.fixed;
+    const origin = linking.origin;
+    cleanupLink();
+    if (moved < 4 || targetId === origin) {
+      if (detached) { graph.edges.push(detached); render(); logLine(L('连线未变', 'Link unchanged')); }
+      return;
+    }
+    if (!targetId) {
+      if (detached) { dirty = true; render(); logLine(L('已断开连线', 'Link removed')); }
+      return;
+    }
+    if (fixed.side === 'out') connect(fixed.node, targetId);
+    else connect(targetId, fixed.node);
+  }
+
+  nodeLayer.addEventListener('pointerdown', (event) => {
+    const port = closestOf(event.target, '.ph-bp__port');
+    const nodeDom = closestOf(event.target, '.ph-bp__node');
+    if (port && nodeDom) { startLink(nodeDom.dataset.id, port.dataset.port === 'out' ? 'out' : 'in', event); return; }
+    if (!nodeDom) return;
+    if (closestOf(event.target, '.ph-bp__del')) { deleteNode(nodeDom.dataset.id); return; }
+    select({ kind: 'node', id: nodeDom.dataset.id });
+    startDrag(nodeDom.dataset.id, event);
+  });
+
+  edgeLayer.addEventListener('pointerdown', (event) => {
+    const path = closestOf(event.target, '.ph-bp__edge');
+    if (!path || !path.dataset.id) return;
+    event.stopPropagation();
+    select({ kind: 'edge', id: path.dataset.id });
+  });
+
+  canvas.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 && event.button !== 1) return;
+    if (closestOf(event.target, '.ph-bp__node') || closestOf(event.target, '.ph-bp__edge')) return;
+    select(null);
+    startPan(event);
+  });
+
+  window.addEventListener('pointermove', (event) => {
+    if (drag) moveDrag(event);
+    else if (pan) movePan(event);
+    else if (linking) moveLinking(event);
+  });
+
+  window.addEventListener('pointerup', (event) => {
+    if (drag) drag = null;
+    else if (pan) { pan = null; canvas.classList.remove('is-panning'); }
+    else if (linking) endLinking(event);
+  });
+
+  canvas.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const mx = event.clientX - rect.left;
+    const my = event.clientY - rect.top;
+    const worldX = (mx - view.x) / view.k;
+    const worldY = (my - view.y) / view.k;
+    const k = Math.min(2.5, Math.max(0.25, view.k * Math.exp(-event.deltaY * 0.0015)));
+    view = { k, x: mx - worldX * k, y: my - worldY * k };
+    applyView();
+  }, { passive: false });
+
+  canvas.addEventListener('dblclick', (event) => {
+    if (closestOf(event.target, '.ph-bp__node') || closestOf(event.target, '.ph-bp__edge')) return;
+    const point = toWorld(event.clientX, event.clientY);
+    addNodeAt(kindSelect.value, point.x, point.y);
+  });
+
+  window.addEventListener('keydown', (event) => {
+    const tag = event.target && event.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.key === 'Delete' || event.key === 'Backspace') { if (selected) { event.preventDefault(); deleteSelection(); } }
+    else if (event.key === 'Escape') { if (linking) cleanupLink(); else select(null); }
+    else if (event.key === 'f' || event.key === 'F') fitView();
+  });
+
+  // ---- 启动 ----
+  void (async () => {
+    await loadProjects();
+    await onProjectChange();
+  })();
+}
+
 export default {
   panels: {
     overview: { mount: mountOverview },
     project: { mount: mountProject },
+    blueprint: { mount: mountBlueprint },
     delegate: { mount: mountDelegate },
     settings: { mount: mountSettings },
   },

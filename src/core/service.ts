@@ -16,6 +16,7 @@ import { DocMonitor, type DocChange, type TrackedDoc } from './docs.ts';
 import { ForgeError } from './errors.ts';
 import { HarnessRunner, type HarnessEntry, type HarnessRun } from './harness.ts';
 import { isTerminalStatus } from './harness-ledger.ts';
+import { Blueprints } from './blueprint.ts';
 import { HarnessReceiptSink } from './harness-receipts.ts';
 import {
   LIMITS,
@@ -173,6 +174,7 @@ export class ProjectHubService {
   private lastReflectAt = 0;
   private reflecting = false;
   /** 回执管线:串行落盘、可等待;停机前必须 flush。 */
+  private readonly blueprints: Blueprints;
   private readonly receipts: HarnessReceiptSink;
   /** 挂载时校验出的审计链状态;面板读它。 */
   private auditChain: { ok: boolean; brokenAt?: number; truncated?: boolean } = { ok: true };
@@ -182,6 +184,7 @@ export class ProjectHubService {
     this.ctx = ctx;
     this.ownLog = log;
     this.store = new ProjectStore({ dataDir: ctx.dataDir });
+    this.blueprints = new Blueprints(this, this.store.root, (msg) => this.log.warn(msg));
     this.experience = new ExperienceStore({ dataDir: ctx.dataDir });
     this.preimages = new PreimageLog({ dataDir: ctx.dataDir });
     this.space = new ProjectSpace({
@@ -273,6 +276,7 @@ export class ProjectHubService {
     // 重启时补写的 interrupted 回执也要在挂载返回前落盘。
     await this.receipts.flush();
     // 租约清理不再藏在状态查询里,由这个定时器驱动(unmount 时随 shutdown 停止)。
+    this.blueprints.start();
     this.runs.startLeaseSweep();
     this.docs.start();
     const notice = interrupted
@@ -287,6 +291,7 @@ export class ProjectHubService {
 
   async unmount(): Promise<void> {
     this.docs.stop();
+    await this.blueprints.stop();
     await this.runs.shutdown();
     // 停机时 interruptRunning 排入的终态回执必须落盘后才能让宿主退出。
     await this.receipts.flush();
@@ -1585,6 +1590,7 @@ export class ProjectHubService {
    * 每个 method 的参数都在这里做形状校验,坏输入直接抛可读错误。
    */
   async panelInvoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
+    if (panel === 'blueprint') return this.blueprints.invoke(method, args);
     const str = (i: number, what = `参数 ${i}`): string => {
       const v = args[i];
       if (typeof v !== 'string') throw new Error(`${what} 必须是字符串`);
