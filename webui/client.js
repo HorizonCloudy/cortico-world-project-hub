@@ -3425,15 +3425,28 @@ function bpFrontmatter(text) {
  */
 function bpParsePack(entries, packName) {
   const manifest = entries.find((entry) => /(^|\/)blueprint-pack\.json$/.test(entry.name));
-  const modules = [];
   if (manifest) {
-    const data = JSON.parse(manifest.text);
-    for (const item of Array.isArray(data.modules) ? data.modules : []) {
-      if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
-      modules.push({ name: item.name.trim().slice(0, 120), category: String(item.category || '导入').slice(0, 64), text: String(item.text || '').slice(0, 4000), pack: String(data.name || packName) });
-    }
-    return modules;
+    // 有清单就按清单:清单不合法时报错,不静默退回自动发现。
+    let data;
+    try { data = JSON.parse(manifest.text); } catch { throw new Error('blueprint-pack.json 不是合法的 JSON'); }
+    if (!data || data.schema !== 'project-hub/blueprint-pack@1') throw new Error('blueprint-pack.json 的 schema 必须是 project-hub/blueprint-pack@1');
+    const pack = String(data.name || packName).slice(0, 120);
+    const list = Array.isArray(data.modules) ? data.modules : [];
+    if (!list.length) throw new Error('blueprint-pack.json 没有声明任何模块');
+    if (list.length > 400) throw new Error('blueprint-pack.json 的模块超过 400 个');
+    const seen = new Set();
+    return list.map((item, index) => {
+      if (!item || typeof item.name !== 'string' || !item.name.trim()) throw new Error(`modules[${index}] 缺少 name`);
+      const name = item.name.trim().slice(0, 120);
+      if (seen.has(name)) throw new Error(`模块名重复:${name}`);
+      seen.add(name);
+      const params = Array.isArray(item.params) ? item.params.filter((param) => typeof param === 'string') : [];
+      const text = String(item.text || '').slice(0, 4000);
+      for (const param of params) if (!text.includes(`{{${param}}}`)) throw new Error(`模块 ${name}: 正文没有用到 {{${param}}}`);
+      return { name, category: String(item.category || '导入').slice(0, 64), text, params, version: params.length ? 'v2' : 'v1', pack };
+    });
   }
+  const modules = [];
   for (const entry of entries) {
     if (!/\.md$/i.test(entry.name)) continue;
     const parts = entry.name.split('/').filter(Boolean);

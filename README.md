@@ -41,6 +41,7 @@ corepack pnpm add cortico-world-project-hub
 |---|---|
 | 总览 | 统计、项目卡片、新建/加入项目、第一次使用的四步引导 |
 | 项目 | 项目属性、目录管理、步骤、任务、提案审批与裁决、文档读取/取消跟踪、活动审计、导出/导入 |
+| 蓝图 | 节点图画布:节点、连线、模块库(可导入 zip 技能包)、校验、运行、审批暂停与历史 |
 | 委派 | 待审收件箱(批准前可见运行环境)、运行历史与输出、当前执行档位提示 |
 | 设置与安全 | 纳管目录增删、Harness 白名单、安全参数、经验卡与评估、备份/回收站/审计 |
 
@@ -85,6 +86,8 @@ corepack pnpm add cortico-world-project-hub
 
 - 项目数据:`<部署 dataDir>/project-hub/`,含 `projects/<id>.json`、`audit.jsonl`(检查点 `audit.head.json`)、`backups/`、`trash/`、`harness/`(运行记录与日志)、`preimage/`(前像日志)、`experience/`、`eval/`。
 - 自动反思(开启时)只写部署级的 `THINKING.md`,不进任何项目,也不写入 Persona 或 Memory。
+- 蓝图:`<部署 dataDir>/project-hub/blueprints/<项目 id>.json`(节点图与模块库)与 `blueprint-runs/<项目 id>.json`(运行历史)。
+- 模块包(zip)的格式见 [docs/blueprint-pack.md](docs/blueprint-pack.md)。
 - 项目空间文档:纳管目录内的真实文件。
 - 导出:`proj_export` 把项目写进项目空间的 `.project-hub/export.json`(默认);导入时提案回到待评审状态。
 
