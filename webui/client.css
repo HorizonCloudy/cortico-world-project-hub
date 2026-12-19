@@ -122,7 +122,8 @@
 
 /* 项目与提案扩展面板：Coopanion 纸灰 / 墨色 / 薄荷绿原版样式。 */
 
-.ph-panel {
+/* 面板与它弹出的弹窗/抽屉共用同一套颜色变量:弹窗挂在面板外面,不共享就会解析不到、变透明。 */
+.ph-panel, .ph-modal, .ph-modal-backdrop, .ph-drawer {
   --ph-paper: var(--paper, #f4f5f4);
   --ph-sheet: var(--sheet, #fbfbfb);
   --ph-sheet-2: var(--sheet-2, #f2f3f2);
@@ -144,6 +145,9 @@
   --ph-card-dark: #1b211f;
   --ph-sans: var(--sans, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif);
   --ph-mono: var(--mono, ui-monospace, "Cascadia Mono", "Sarasa Mono SC", Consolas, monospace);
+}
+
+.ph-panel {
   box-sizing: border-box;
   width: 100%;
   max-width: 1120px;
