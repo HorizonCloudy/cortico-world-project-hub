@@ -109,6 +109,8 @@ const KNOWN_HARNESS_COMMANDS: ReadonlyArray<{ command: string; label: string }> 
   { command: 'cursor-agent', label: 'Cursor Agent' },
   { command: 'copilot', label: 'GitHub Copilot CLI' },
   { command: 'crush', label: 'Crush' },
+  { command: 'zcode', label: 'ZCode' },
+  { command: 'dsh', label: 'DSH' },
 ];
 
 export interface DocReadResult {
