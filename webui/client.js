@@ -3428,6 +3428,7 @@ function mountBlueprint(ctx) {
     validateBtn,
     runBtn,
     stopBtn,
+    button(ctx, L('自动布局', 'Auto layout'), 'ph-btn ph-btn--outline ph-btn--sm', () => autoLayout()),
     button(ctx, L('刷新', 'Refresh'), 'ph-btn ph-btn--ghost ph-btn--sm', () => void onProjectChange()),
     statsEl,
   );
@@ -3733,12 +3734,114 @@ function mountBlueprint(ctx) {
     for (const [id, path] of edgeEls) path.classList.toggle('is-selected', !!selected && selected.kind === 'edge' && selected.id === id);
   }
 
+  // ---- 布局与 JSON(编辑格式与执行格式分开,导入导出在同一个窗口) ----
+  function autoLayout() {
+    const indeg = new Map(graph.nodes.map((node) => [node.id, 0]));
+    const adj = new Map(graph.nodes.map((node) => [node.id, []]));
+    for (const edge of graph.edges) {
+      if (!adj.has(edge.from) || !indeg.has(edge.to)) continue;
+      adj.get(edge.from).push(edge.to);
+      indeg.set(edge.to, indeg.get(edge.to) + 1);
+    }
+    const level = new Map();
+    let frontier = graph.nodes.filter((node) => indeg.get(node.id) === 0).map((node) => node.id);
+    let depth = 0;
+    while (frontier.length) {
+      for (const id of frontier) level.set(id, depth);
+      const next = [];
+      for (const id of frontier) {
+        for (const to of adj.get(id)) {
+          indeg.set(to, indeg.get(to) - 1);
+          if (indeg.get(to) === 0) next.push(to);
+        }
+      }
+      frontier = next;
+      depth += 1;
+    }
+    const rows = new Map();
+    for (const node of graph.nodes) {
+      const column = level.get(node.id) ?? 0;
+      const row = rows.get(column) ?? 0;
+      rows.set(column, row + 1);
+      node.x = 40 + column * 240;
+      node.y = 30 + row * 104;
+    }
+    dirty = true;
+    render();
+    fitView();
+  }
+
+  /** 执行顺序(Kahn):画布上看到的顺序,就是运行时的顺序。 */
+  function executionOrder() {
+    const indeg = new Map(graph.nodes.map((node) => [node.id, 0]));
+    const adj = new Map(graph.nodes.map((node) => [node.id, []]));
+    for (const edge of graph.edges) {
+      if (!adj.has(edge.from) || !indeg.has(edge.to)) continue;
+      adj.get(edge.from).push(edge.to);
+      indeg.set(edge.to, indeg.get(edge.to) + 1);
+    }
+    const queue = graph.nodes.filter((node) => indeg.get(node.id) === 0).map((node) => node.id);
+    const order = [];
+    while (queue.length) {
+      const id = queue.shift();
+      order.push(id);
+      for (const to of adj.get(id)) {
+        indeg.set(to, indeg.get(to) - 1);
+        if (indeg.get(to) === 0) queue.push(to);
+      }
+    }
+    return order.map((id, index) => ({ index: index + 1, id, type: byId(id) ? byId(id).type : '?' }));
+  }
+
+  /** 导入:先做形状检查,真正的校验交给服务端保存时做。 */
+  function importGraph(text) {
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      toast(ctx, L('不是合法的 JSON', 'Not valid JSON'), 'bad');
+      return;
+    }
+    if (!data || !Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
+      toast(ctx, L('导入格式不对:需要含 nodes 与 edges 的对象', 'Bad import format: an object with nodes and edges'), 'bad');
+      return;
+    }
+    const ids = new Set(data.nodes.map((node) => node && node.id));
+    const bad = data.edges.find((edge) => !edge || !ids.has(edge.from) || !ids.has(edge.to));
+    if (bad) {
+      toast(ctx, L('导入的连线指向不存在的节点', 'An imported link points at a missing node'), 'bad');
+      return;
+    }
+    graph = { revision: graph.revision, nodes: data.nodes, edges: data.edges };
+    dirty = true;
+    syncSeq();
+    render();
+    fitView();
+    toast(ctx, L('已导入,记得保存(保存时服务端会校验)', 'Imported; save to persist (the server validates on save)'), 'plain');
+  }
+
+  function copyText(area) {
+    const write = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(area.value) : Promise.reject(new Error('no clipboard'));
+    write.then(() => toast(ctx, L('已复制', 'Copied'), 'plain'), () => { area.select(); toast(ctx, L('复制失败,已全选,请手动复制', 'Copy failed; text selected'), 'plain'); });
+  }
+
   // ---- 属性面板 ----
   function renderInspector() {
     side.replaceChildren();
     side.append(h(ui, 'h3', 'ph-bp__side-title', L('属性', 'Properties')));
     if (!selected) {
       side.append(h(ui, 'p', 'ph-placeholder', L('点选节点或连线查看与编辑属性。', 'Select a node or a link to edit it.')));
+      const row = h(ui, 'div', 'ph-bp__jsonbar');
+      const area = h(ui, 'textarea', 'ph-textarea ph-bp__jsonarea');
+      area.rows = 8;
+      area.setAttribute('aria-label', L('蓝图 JSON', 'Blueprint JSON'));
+      const fill = (value) => { area.value = JSON.stringify(value, null, 2); };
+      row.append(
+        button(ctx, L('工作流 JSON', 'Workflow JSON'), 'ph-btn ph-btn--sm', () => fill({ revision: graph.revision, nodes: graph.nodes, edges: graph.edges })),
+        button(ctx, L('执行顺序', 'Execution order'), 'ph-btn ph-btn--sm', () => fill(executionOrder())),
+        button(ctx, L('复制', 'Copy'), 'ph-btn ph-btn--sm', () => copyText(area)),
+      );
+      side.append(row, area, button(ctx, L('应用(导入)', 'Apply (import)'), 'ph-btn ph-btn--sm ph-btn--primary', () => importGraph(area.value)));
       return;
     }
     if (selected.kind === 'edge') {

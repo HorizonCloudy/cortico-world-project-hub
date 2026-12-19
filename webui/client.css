@@ -94,6 +94,8 @@
 .ph-bp__err { color: var(--ph-danger); font-size: 11.5px; }
 .ph-bp__note { color: var(--ph-ink-dim); font-size: 11px; }
 .ph-bp__hist { display: flex; flex-wrap: wrap; gap: 4px; }
+.ph-bp__jsonbar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.ph-bp__jsonarea { min-height: 150px; font-family: var(--ph-mono); font-size: 10.5px; }
 @media (max-width: 720px) {
   .ph-bp__body { flex-direction: column; }
   .ph-bp__side { width: auto; }
