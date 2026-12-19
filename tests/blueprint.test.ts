@@ -119,6 +119,18 @@ it('模块库:V1/V2 校验、技能节点取值、自构建模块展开', async 
   await expect(invoke('save', { ...g, revision: 1, modules: cyc })).rejects.toThrow(/成环/);
 });
 
+it('没有开始节点也能运行;环仍被拒', async () => {
+  const g = graph();
+  g.nodes = [node('a', 'text', 'Hello'), node('b', 'output')];
+  g.edges = [{ from: 'a', to: 'b' }];
+  await invoke('save', g);
+  await invoke('run', 1);
+  await expect.poll(() => invoke('status'), { timeout: 10000 }).toMatchObject({ status: 'succeeded', output: 'Hello' });
+
+  const cyc = { revision: 1, nodes: [node('a', 'text', 'x'), node('b', 'text', 'y'), node('c', 'output')], edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }, { from: 'b', to: 'c' }] };
+  await expect(invoke('validate', cyc)).rejects.toThrow(/循环/);
+});
+
 it('审批节点暂停运行,批准后继续;等待中可取消', async () => {
   const g = graph();
   g.nodes = [node('a', 'start'), node('g', 'gate', '请批准'), node('c', 'output')];

@@ -90,8 +90,9 @@ function graphShape(graph: Graph, runnable: boolean, modules: Map<string, Module
     count.set(to, count.get(to)! + 1);
   }
   const order = graph.nodes.filter((n) => !count.get(n.id));
-  if (runnable && (order.length !== 1 || order[0]?.type !== 'start' || !graph.nodes.some((n) => n.type === 'output'))) {
-    throw new Error('需要一个开始节点和至少一个输出节点;请连接所有节点');
+  // 没有专门的入口要求:没有上游的节点就是起点,多个起点并行开始。「开始」节点仍可选。
+  if (runnable && !graph.nodes.some((n) => n.type === 'output')) {
+    throw new Error('蓝图至少需要一个输出节点');
   }
   for (const n of order) {
     for (const id of children.get(n.id)!) {

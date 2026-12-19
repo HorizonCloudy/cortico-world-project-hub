@@ -3556,7 +3556,7 @@ function mountBlueprint(ctx) {
   const edgeLayer = doc.createElementNS(BP_SVG, 'g');
   svg.append(edgeLayer);
   const nodeLayer = h(ui, 'div', 'ph-bp__nodes');
-  const hint = h(ui, 'div', 'ph-bp__hint', L('拖动空白平移 · 滚轮缩放 · 从端口拖线 · Delete 删除 · 双击空白添加。运行需要:一个开始节点、至少一个输出节点、全图连通且无环。', 'Drag to pan · wheel to zoom · drag from ports · Delete to remove · double-click to add. To run: one start node, at least one output node, fully connected, no cycles.'));
+  const hint = h(ui, 'div', 'ph-bp__hint', L('拖动空白平移 · 滚轮缩放 · 从端口拖线 · Delete 删除 · 双击空白添加。运行需要:至少一个输出节点;没有上游的节点就是起点;不能有环。', 'Drag to pan · wheel to zoom · drag from ports · Delete to remove · double-click to add. To run: at least one output node; any node without upstream starts; no cycles.'));
   canvas.append(svg, nodeLayer, hint);
   const side = h(ui, 'aside', 'ph-bp__side');
   side.setAttribute('aria-label', L('属性面板', 'Properties'));
@@ -3699,9 +3699,22 @@ function mountBlueprint(ctx) {
     select({ kind: 'node', id: node.id });
   }
 
-  function deleteNode(id) {
+  function deleteNode(id, reconnect = false) {
+    const incoming = graph.edges.filter((edge) => edge.to === id).map((edge) => edge.from);
+    const outgoing = graph.edges.filter((edge) => edge.from === id).map((edge) => edge.to);
     graph.nodes = graph.nodes.filter((node) => node.id !== id);
     graph.edges = graph.edges.filter((edge) => edge.from !== id && edge.to !== id);
+    if (reconnect) {
+      // 删除并重接:上游 × 下游逐对重接,跳过自连、重复与会成环的。
+      for (const from of incoming) {
+        for (const to of outgoing) {
+          if (from === to) continue;
+          if (graph.edges.some((edge) => edge.from === from && edge.to === to)) continue;
+          if (cycleWith(from, to)) { toast(ctx, L(`跳过会成环的重接:${from} → ${to}`, `Skipped a cyclic reconnect: ${from} → ${to}`), 'plain'); continue; }
+          graph.edges.push({ from, to });
+        }
+      }
+    }
     if (selected && selected.kind === 'node' && selected.id === id) selected = null;
     dirty = true;
     render();
@@ -3714,9 +3727,9 @@ function mountBlueprint(ctx) {
     render();
   }
 
-  function deleteSelection() {
+  function deleteSelection(reconnect = false) {
     if (!selected) return;
-    if (selected.kind === 'node') deleteNode(selected.id);
+    if (selected.kind === 'node') deleteNode(selected.id, reconnect);
     else deleteEdge(selected.id);
   }
 
@@ -4505,12 +4518,100 @@ function mountBlueprint(ctx) {
     addNodeAt(kindSelect.value, point.x, point.y);
   });
 
+  // ---- 动作注册表:快捷键与动作面板(以及以后的右键菜单)共用一份表 ----
+  const ACTIONS = [];
+  const registerAction = (def) => { ACTIONS.push(def); };
+  const actionById = (id) => ACTIONS.find((item) => item.id === id);
+  function runAction(id) {
+    const action = actionById(id);
+    if (action && (!action.enabled || action.enabled())) action.run();
+  }
+  /** 按 event.key 与修饰键匹配;规格里没写 shift 的,要求未按 shift。 */
+  function matchKey(event) {
+    const key = String(event.key || '').toLowerCase();
+    return ACTIONS.find((action) => (action.keys || '').split(',').filter(Boolean).some((spec) => {
+      const parts = spec.trim().toLowerCase().split('+');
+      const want = parts.pop();
+      const wantCtrl = parts.includes('ctrl');
+      const wantShift = parts.includes('shift');
+      if (want !== key) return false;
+      if (wantCtrl !== (event.ctrlKey || event.metaKey)) return false;
+      return wantShift === !!event.shiftKey;
+    }));
+  }
+
+  function zoomBy(factor) {
+    const rect = canvas.getBoundingClientRect();
+    const mx = rect.width / 2;
+    const my = rect.height / 2;
+    const worldX = (mx - view.x) / view.k;
+    const worldY = (my - view.y) / view.k;
+    const k = Math.min(2.5, Math.max(0.25, view.k * factor));
+    view = { k, x: mx - worldX * k, y: my - worldY * k };
+    applyView();
+  }
+
+  function openPalette() {
+    const m = openModal(ctx, L('动作', 'Actions'), {});
+    const input = h(ui, 'input', 'ph-input');
+    input.placeholder = L('搜索动作…', 'Search actions…');
+    input.setAttribute('aria-label', L('搜索动作', 'Search actions'));
+    const list = h(ui, 'div', 'ph-bp__actions');
+    let index = 0;
+    const filtered = () => {
+      const term = input.value.trim().toLowerCase();
+      return ACTIONS.filter((action) => !action.enabled || action.enabled()).filter((action) => !term || `${action.label} ${action.id}`.toLowerCase().includes(term));
+    };
+    const paint = () => {
+      const items = filtered();
+      if (index >= items.length) index = Math.max(0, items.length - 1);
+      list.replaceChildren();
+      if (!items.length) list.append(h(ui, 'p', 'ph-placeholder', L('没有匹配的动作。', 'No matching action.')));
+      items.forEach((action, i) => {
+        const row = h(ui, 'button', `ph-bp__action${i === index ? ' is-active' : ''}`);
+        row.type = 'button';
+        row.append(h(ui, 'span', null, action.label), h(ui, 'span', 'ph-bp__tiny', action.keys || ''));
+        row.addEventListener('click', () => { m.close(); runAction(action.id); });
+        list.append(row);
+      });
+    };
+    input.addEventListener('input', () => { index = 0; paint(); });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown') { index += 1; paint(); event.preventDefault(); }
+      else if (event.key === 'ArrowUp') { index -= 1; paint(); event.preventDefault(); }
+      else if (event.key === 'Enter') {
+        const action = filtered()[index];
+        if (action) { m.close(); runAction(action.id); }
+        event.preventDefault();
+      }
+    });
+    paint();
+    m.body.append(input, list);
+    input.focus();
+  }
+
+  registerAction({ id: 'delete-reconnect', label: L('删除选中并重接线路', 'Delete and reconnect'), keys: 'shift+delete', enabled: () => !!selected, run: () => deleteSelection(true) });
+  registerAction({ id: 'delete', label: L('删除选中', 'Delete selection'), keys: 'delete,backspace', enabled: () => !!selected, run: () => deleteSelection() });
+  registerAction({ id: 'cancel', label: L('取消连线 / 取消选择', 'Cancel link / clear selection'), keys: 'escape', run: () => { if (linking) cleanupLink(); else select(null); } });
+  registerAction({ id: 'fit', label: L('适应画布', 'Fit view'), keys: 'f', run: () => fitView() });
+  registerAction({ id: 'zoom-in', label: L('放大', 'Zoom in'), keys: '=', run: () => zoomBy(1.25) });
+  registerAction({ id: 'zoom-out', label: L('缩小', 'Zoom out'), keys: '-', run: () => zoomBy(0.8) });
+  registerAction({ id: 'zoom-reset', label: L('重置缩放', 'Reset zoom'), keys: '0', run: () => { view.k = 1; applyView(); } });
+  registerAction({ id: 'auto-layout', label: L('自动布局', 'Auto layout'), run: () => autoLayout() });
+  registerAction({ id: 'save', label: L('保存', 'Save'), keys: 'ctrl+s', run: () => void saveGraph() });
+  registerAction({ id: 'run', label: L('运行', 'Run'), keys: 'ctrl+enter', run: () => void runGraph() });
+  registerAction({ id: 'stop', label: L('停止', 'Stop'), enabled: () => !!status && ['running', 'waiting'].includes(status.status), run: () => void cancelRun() });
+  registerAction({ id: 'approve', label: L('批准并继续', 'Approve and continue'), enabled: () => !!status && status.status === 'waiting' && byId(status.current || '')?.type === 'gate', run: () => void approveRun(status.id) });
+  registerAction({ id: 'palette', label: L('动作面板', 'Action palette'), keys: 'ctrl+k', run: () => openPalette() });
+
   window.addEventListener('keydown', (event) => {
     const tag = event.target && event.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (event.key === 'Delete' || event.key === 'Backspace') { if (selected) { event.preventDefault(); deleteSelection(); } }
-    else if (event.key === 'Escape') { if (linking) cleanupLink(); else select(null); }
-    else if (event.key === 'f' || event.key === 'F') fitView();
+    const action = matchKey(event);
+    if (!action) return;
+    if (action.enabled && !action.enabled()) return;
+    event.preventDefault();
+    runAction(action.id);
   });
 
   // ---- 启动 ----
