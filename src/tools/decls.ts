@@ -380,6 +380,7 @@ export const PROJ_EVENT_DECLS = [
   { type: 'project-hub.mounted', description: { zh: 'World 挂载完成。', en: 'The World was mounted.' } },
   { type: 'project-hub.doc-changed', description: { zh: '已登记文档被外部改动。', en: 'A tracked document changed outside the plugin.' } },
   { type: 'project-hub.harness-finished', description: { zh: '一次 Harness 委派结束。', en: 'A harness delegation finished.' } },
+  { type: 'project-hub.harness-health', description: { zh: 'Harness 可用性变化(变为不可用或恢复)。', en: 'A harness became unavailable or recovered.' } },
   { type: 'project-hub.approval-needed', description: { zh: '有 Harness 委派等待人类批准。', en: 'A harness delegation is waiting for human approval.' } },
   { type: 'project-hub.proposal-due', description: { zh: '已通过提案的观察窗到期,等待人类裁决。', en: 'A proposal observation window is due for a human verdict.' } },
 ] as const;

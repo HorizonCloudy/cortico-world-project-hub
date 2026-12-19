@@ -315,6 +315,20 @@ describe('审批与执行档位', () => {
     expect(svc.harnessStatus()).toEqual([]);
   });
 
+  it('健康扫描只在可用性变化时推事件', async () => {
+    const host = new FakeHost();
+    await svc.mount(host);
+    ctx.cfg.harnesses = [echoHarness()];
+    await svc.sweepHarnessHealth(); // 第一次只建立基线
+    expect(host.events.some((event) => event.type === 'project-hub.harness-health')).toBe(false);
+    ctx.cfg.harnesses = [{ ...echoHarness(), command: 'definitely-not-a-command-xyz' }];
+    await svc.sweepHarnessHealth();
+    expect(host.events.some((event) => event.type === 'project-hub.harness-health' && /不可用/.test(event.text))).toBe(true);
+    ctx.cfg.harnesses = [echoHarness()];
+    await svc.sweepHarnessHealth();
+    expect(host.events.some((event) => event.type === 'project-hub.harness-health' && /恢复可用/.test(event.text))).toBe(true);
+  });
+
   it('连续失败三次后熔断冷却,不波及其他 Harness', async () => {
     ctx.cfg.harnesses = [{ ...echoHarness(), id: 'boom', args: ['-e', 'process.exit(3)'] }];
     ctx.cfg.executionMode = 'self-review';

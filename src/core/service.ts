@@ -87,6 +87,16 @@ export const PANEL_ALIASES: Readonly<Record<string, string>> = {
 
 const silentLog: ServiceLog = { info() {}, warn() {}, error() {} };
 
+/** 一个 Harness(或 cognition 通道)的静态可用性。 */
+export interface HarnessHealth {
+  id: string;
+  label: string;
+  command: string;
+  ok: boolean;
+  resolved?: string;
+  reason?: string;
+}
+
 export interface DocReadResult {
   projectId: string;
   projectName: string;
@@ -143,6 +153,8 @@ export interface DelegatePanelState {
   requireApproval: boolean;
   /** 当前执行档位:require-approval 或 self-review。 */
   executionMode: ExecutionMode;
+  /** 最近的静态可用性探测结果(只有 id/ok/reason,详情走 proj_harness_health)。 */
+  health: Array<{ id: string; ok: boolean; reason?: string }>;
 }
 
 /** 只在文件名层面清洗,不改变用户语义;Windows 非法字符换成 -。 */
@@ -274,6 +286,7 @@ export class ProjectHubService {
     await this.receipts.flush();
     // 租约清理不再藏在状态查询里,由这个定时器驱动(unmount 时随 shutdown 停止)。
     this.blueprints.start();
+    this.scheduleHealthSweep();
     this.runs.startLeaseSweep();
     this.docs.start();
     const notice = interrupted
@@ -288,6 +301,7 @@ export class ProjectHubService {
 
   async unmount(): Promise<void> {
     this.docs.stop();
+    if (this.healthTimer) { clearTimeout(this.healthTimer); this.healthTimer = undefined; }
     await this.blueprints.stop();
     await this.runs.shutdown();
     // 停机时 interruptRunning 排入的终态回执必须落盘后才能让宿主退出。
@@ -338,12 +352,12 @@ export class ProjectHubService {
     this.harnessFailures.set(run.harnessId, { streak, until: streak >= 3 ? Date.now() + 5 * 60_000 : previous.until });
   }
 
-  /**
-   * 只读健康探测:白名单里的命令能否解析,以及宿主认知通道是否可用。
-   * 只做静态检查,不执行任何命令。
-   */
-  async harnessHealth(): Promise<Array<{ id: string; label: string; command: string; ok: boolean; resolved?: string; reason?: string }>> {
-    const out: Array<{ id: string; label: string; command: string; ok: boolean; resolved?: string; reason?: string }> = [];
+  private healthSnapshot: { at: number; entries: HarnessHealth[] } | null = null;
+  private healthTimer?: ReturnType<typeof setTimeout>;
+
+  /** 探测全部 Harness 与 cognition 通道;只做静态检查,不执行任何命令。 */
+  private async probeHarnesses(): Promise<HarnessHealth[]> {
+    const out: HarnessHealth[] = [];
     for (const entry of this.harnessEntries()) {
       const resolved = await resolveCommand(entry.command);
       out.push({ id: entry.id, label: entry.label, command: entry.command, ok: !!resolved, ...(resolved ? { resolved } : { reason: '命令找不到(PATH 上没有,或路径不存在)' }) });
@@ -351,6 +365,41 @@ export class ProjectHubService {
     const cognition = this.cognitionAvailable();
     out.push({ id: 'cognition', label: '宿主认知通道', command: '(host)', ok: cognition, ...(cognition ? {} : { reason: '当前部署没有 host.cognition' }) });
     return out;
+  }
+
+  /**
+   * 健康度:默认用缓存(一个扫描周期内不重复探测),fresh 时重新探测。
+   * 只读静态探测,不执行命令。
+   */
+  async harnessHealth(opts?: { fresh?: boolean }): Promise<HarnessHealth[]> {
+    const ttl = Math.max(5, Math.max(0, Number(this.cfg().harnessHealthIntervalSec) || 0)) * 1000;
+    if (!opts?.fresh && this.healthSnapshot && Date.now() - this.healthSnapshot.at < ttl) return this.healthSnapshot.entries.map((entry) => ({ ...entry }));
+    const entries = await this.probeHarnesses();
+    this.healthSnapshot = { at: Date.now(), entries };
+    return entries.map((entry) => ({ ...entry }));
+  }
+
+  /** 周期扫描:只在可用性变化时推事件(第一次扫描只建立基线)。 */
+  async sweepHarnessHealth(): Promise<void> {
+    const previous = new Map((this.healthSnapshot?.entries ?? []).map((entry) => [entry.id, entry.ok]));
+    const entries = await this.harnessHealth({ fresh: true });
+    const changed = entries.filter((entry) => previous.has(entry.id) && previous.get(entry.id) !== entry.ok);
+    if (!changed.length) return;
+    const text = changed.map((entry) => `${entry.label}(${entry.id}):${entry.ok ? '恢复可用' : `不可用${entry.reason ? `,${entry.reason}` : ''}`}`).join(';');
+    await this.push('project-hub.harness-health', `Harness 可用性变化:${text}`, { trigger: 'debounce', origin: 'internal', senderKey: this.ctx.id });
+  }
+
+  /** 按配置的间隔排下一次扫描;0 关闭。每次重读配置,热改后下一轮自动跟上。 */
+  private scheduleHealthSweep(): void {
+    if (this.healthTimer) clearTimeout(this.healthTimer);
+    const sec = Math.max(0, Number(this.cfg().harnessHealthIntervalSec) || 0);
+    this.healthTimer = sec > 0
+      ? setTimeout(() => {
+          void this.sweepHarnessHealth()
+            .catch(() => {})
+            .finally(() => this.scheduleHealthSweep());
+        }, sec * 1000)
+      : undefined;
   }
 
   private emitHarness(run: HarnessRun): void {
@@ -1604,6 +1653,7 @@ export class ProjectHubService {
       projects: (await this.store.list()).map(({ id, name }) => ({ id, name })),
       requireApproval: this.cfg().harnessRequireApproval !== false,
       executionMode: this.executionMode(),
+      health: (await this.harnessHealth()).map(({ id, ok, reason }) => ({ id, ok, ...(reason ? { reason } : {}) })),
     };
   }
 

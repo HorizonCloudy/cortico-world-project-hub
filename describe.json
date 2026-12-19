@@ -1115,6 +1115,13 @@
       }
     },
     {
+      "type": "project-hub.harness-health",
+      "description": {
+        "zh": "Harness 可用性变化(变为不可用或恢复)。",
+        "en": "A harness became unavailable or recovered."
+      }
+    },
+    {
       "type": "project-hub.approval-needed",
       "description": {
         "zh": "有 Harness 委派等待人类批准。",

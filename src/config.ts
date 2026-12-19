@@ -76,6 +76,8 @@ export interface ProjectHubConfigSection {
   harnessMaxOutputBytes: number;
   /** AI 同时占用的「待审 + 运行中」委派数上限;人类不受限。 */
   harnessMaxActive: number;
+  /** Harness 可用性自动扫描间隔(秒);0 关闭。 */
+  harnessHealthIntervalSec: number;
   /** 审计日志保留天数。 */
   auditRetentionDays: number;
 }
@@ -100,6 +102,7 @@ export const PROJECT_HUB_DEFAULTS: ProjectHubConfigSection = {
   harnessTimeoutMs: 120000,
   harnessMaxOutputBytes: 262144,
   harnessMaxActive: 8,
+  harnessHealthIntervalSec: 60,
   auditRetentionDays: 30,
 };
 
@@ -235,6 +238,14 @@ export const PROJECT_HUB_CONFIG_GROUP: ConfigGroup = {
         minimum: 1,
         maximum: 64,
         'x-hot': true,
+      },
+      'worlds.project-hub.harnessHealthIntervalSec': {
+        type: 'integer',
+        title: 'Harness 可用性扫描间隔',
+        description: '每隔多久静态探测一次白名单命令是否可用;只在状态变化时通知。0 关闭。',
+        minimum: 0,
+        maximum: 3600,
+        'x-suffix': '秒',
       },
       'worlds.project-hub.auditRetentionDays': {
         type: 'integer',

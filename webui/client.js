@@ -2593,6 +2593,7 @@ function mountDelegate(ctx) {
       requireApproval: next.requireApproval !== false,
       // 执行档位:未知或缺失一律当默认的「需要批准」(与服务端 fail-closed 一致)。
       executionMode: next.executionMode === 'self-review' ? 'self-review' : 'require-approval',
+      health: Array.isArray(next.health) ? next.health : [],
     };
     render();
   }
@@ -2817,6 +2818,19 @@ function mountDelegate(ctx) {
       const banner = h(ui, 'div', 'ph-modebanner');
       banner.append(icon(ui, 'info', 'ph-modebanner__icon'), h(ui, 'span', 'ph-modebanner__text', t.selfReviewBanner));
       panel.append(banner);
+    }
+    // 静态探测发现不可用的 Harness:先提醒,别等派发时才报错。
+    const unavailable = (state.health || []).filter((item) => !item.ok && item.id !== 'cognition');
+    if (unavailable.length) {
+      const warn = h(ui, 'div', 'ph-modebanner ph-banner--warn');
+      warn.append(
+        icon(ui, 'info', 'ph-modebanner__icon'),
+        h(ui, 'span', 'ph-modebanner__text', L(
+          `不可用的 Harness:${unavailable.map((item) => item.id).join('、')}。检查命令与 PATH,或在「设置与安全」里改配置。`,
+          `Unavailable harnesses: ${unavailable.map((item) => item.id).join(', ')}. Check the command and PATH.`,
+        )),
+      );
+      panel.append(warn);
     }
 
     if (!pendingCount) {
