@@ -38,6 +38,8 @@ type Module = {
   category: string;
   text: string;
   params: string[];
+  /** 来源包名(导入 zip 时记下),只用于展示。 */
+  pack?: string;
   builtFrom?: { nodes: Step[]; edges: Edge[] };
 };
 type Graph = { revision: number; nodes: Step[]; edges: Edge[]; modules?: Module[] };
@@ -49,7 +51,7 @@ type Job = { run: Run; stop: boolean; approve: (() => void) | null; done: Promis
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const MAX_DEPTH = 8;
-const LIMITS = { nodes: 100, edges: 400, modules: 50, text: 8000, input: 40000, json: 200000 };
+const LIMITS = { nodes: 100, edges: 400, modules: 400, text: 8000, input: 40000, json: 1000000 };
 const MODES: Mode[] = ['normal', 'muted', 'bypass'];
 
 /**
@@ -108,6 +110,7 @@ function checkModules(raw: Module[] | undefined): Map<string, Module> {
   const modules = new Map<string, Module>();
   for (const m of list) {
     if (!m || typeof m.id !== 'string' || !ID.test(m.id) || modules.has(m.id)) throw new Error('模块编号重复或不合法');
+    if (m.pack !== undefined && typeof m.pack !== 'string') throw new Error(`模块 ${m.id}:来源包名不合法`);
     if (typeof m.name !== 'string' || !m.name.trim() || m.name.length > 120) throw new Error(`模块 ${m.id}:名字不合法`);
     if (m.version !== 'v1' && m.version !== 'v2') throw new Error(`模块 ${m.id}:版本只能是 v1 或 v2`);
     if (typeof m.text !== 'string' || m.text.length > LIMITS.text) throw new Error(`模块 ${m.id}:正文不合法`);

@@ -3352,6 +3352,104 @@ const BP_KINDS = ['start', 'text', 'document', 'analysis', 'task', 'proposal', '
 const BP_NODE_W = 168;
 const BP_PORT_Y = 28;
 
+/**
+ * 读 zip(存储与 deflate 两种压缩):技能包就是 zip。
+ * 有上限(条目数、单条、总量),防 zip 炸弹;只返回文本条目,不落盘。
+ */
+async function bpReadZip(buffer) {
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  const MAX_ENTRIES = 2000;
+  const MAX_ENTRY = 1024 * 1024;
+  const MAX_TOTAL = 20 * 1024 * 1024;
+  let eocd = -1;
+  for (let i = view.byteLength - 22; i >= Math.max(0, view.byteLength - 65558); i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('不是有效的 zip 文件');
+  const count = view.getUint16(eocd + 10, true);
+  const cdOffset = view.getUint32(eocd + 16, true);
+  if (count > MAX_ENTRIES) throw new Error(`zip 条目太多(上限 ${MAX_ENTRIES})`);
+  const decoder = new TextDecoder();
+  const entries = [];
+  let total = 0;
+  let offset = cdOffset;
+  for (let i = 0; i < count; i += 1) {
+    if (view.getUint32(offset, true) !== 0x02014b50) throw new Error('zip 目录损坏');
+    const method = view.getUint16(offset + 10, true);
+    const compressed = view.getUint32(offset + 20, true);
+    const uncompressed = view.getUint32(offset + 24, true);
+    const nameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
+    offset += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith('/') || uncompressed > MAX_ENTRY) continue;
+    total += uncompressed;
+    if (total > MAX_TOTAL) throw new Error('zip 解压后过大');
+    if (view.getUint32(localOffset, true) !== 0x04034b50) throw new Error('zip 条目损坏');
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const raw = bytes.subarray(dataStart, dataStart + compressed);
+    let text;
+    if (method === 0) text = decoder.decode(raw);
+    else if (method === 8) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('当前浏览器不支持解压 deflate');
+      const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      text = await new Response(stream).text();
+    } else continue;
+    entries.push({ name, text });
+  }
+  return entries;
+}
+
+/** 解析 md 顶部的 --- 元数据块,只取简单键值。 */
+function bpFrontmatter(text) {
+  const out = {};
+  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(text || ''));
+  if (!block) return out;
+  for (const line of block[1].split(/\r?\n/)) {
+    const found = /^([A-Za-z_-]+):\s*(.*)$/.exec(line);
+    if (found) out[found[1]] = found[2].replace(/^["']|["']$/g, '').trim();
+  }
+  return out;
+}
+
+/**
+ * 把 zip 内容认成模块:
+ * - 有 blueprint-pack.json 就按它声明({ name, modules: [{ name, category, text }] });
+ * - 否则每个 SKILL.md(名字取目录或 frontmatter 的 name)与 agents/*.md 各成一个模块。
+ * 正文截断到 4000 字,模块数在导入处另设上限。
+ */
+function bpParsePack(entries, packName) {
+  const manifest = entries.find((entry) => /(^|\/)blueprint-pack\.json$/.test(entry.name));
+  const modules = [];
+  if (manifest) {
+    const data = JSON.parse(manifest.text);
+    for (const item of Array.isArray(data.modules) ? data.modules : []) {
+      if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
+      modules.push({ name: item.name.trim().slice(0, 120), category: String(item.category || '导入').slice(0, 64), text: String(item.text || '').slice(0, 4000), pack: String(data.name || packName) });
+    }
+    return modules;
+  }
+  for (const entry of entries) {
+    if (!/\.md$/i.test(entry.name)) continue;
+    const parts = entry.name.split('/').filter(Boolean);
+    const base = parts[parts.length - 1] || '';
+    const isSkill = base.toLowerCase() === 'skill.md';
+    const isAgent = parts.includes('agents');
+    if (!isSkill && !isAgent) continue;
+    const meta = bpFrontmatter(entry.text);
+    const fallback = isSkill ? parts[parts.length - 2] : base.replace(/\.md$/i, '');
+    const name = String(meta.name || fallback || '未命名').slice(0, 120);
+    const category = isAgent ? '角色人设' : meta.category ? String(meta.category) : '技能';
+    modules.push({ name, category: category.slice(0, 64), text: String(entry.text).slice(0, 4000), pack: packName });
+  }
+  return modules;
+}
+
 function mountBlueprint(ctx) {
   const ui = ctx.ui;
   const zh = /^zh/i.test(String(ctx.language || ''));
@@ -4057,6 +4155,28 @@ function mountBlueprint(ctx) {
     toast(ctx, L(`已构建模块:${module.name}`, `Module built: ${module.name}`), 'plain');
   }
 
+  /** 导入技能包 zip:解析出的每个模块进模块库,来源包名只用于展示。 */
+  async function importPack(file) {
+    try {
+      const entries = await bpReadZip(await file.arrayBuffer());
+      const packName = file.name.replace(/\.zip$/i, '');
+      const modules = bpParsePack(entries, packName);
+      if (!modules.length) {
+        toast(ctx, L('包里没有找到模块(SKILL.md、agents/*.md 或 blueprint-pack.json)', 'No modules found in the pack'), 'bad');
+        return;
+      }
+      const seen = new Set((graph.modules || []).map((module) => `${module.pack || ''}:${module.name}`));
+      const fresh = modules.filter((module) => !seen.has(`${module.pack || ''}:${module.name}`)).slice(0, 150);
+      const stamp = Date.now().toString(36);
+      graph.modules = [...(graph.modules || []), ...fresh.map((module, index) => ({ id: `m${stamp}${index}`, version: 'v1', params: [], ...module }))];
+      dirty = true;
+      render();
+      toast(ctx, L(`已导入 ${fresh.length} 个模块(${modules.length - fresh.length} 个重复或超限已跳过)`, `Imported ${fresh.length} modules (${modules.length - fresh.length} skipped)`), 'plain');
+    } catch (error) {
+      toast(ctx, `${L('导入失败', 'Import failed')}: ${error instanceof Error ? error.message : String(error)}`, 'bad');
+    }
+  }
+
   function renderModuleLibrary() {
     const wrap = h(ui, 'div', 'ph-bp__lib');
     wrap.append(h(ui, 'h3', 'ph-bp__side-title', L('模块库', 'Module library')));
@@ -4064,7 +4184,7 @@ function mountBlueprint(ctx) {
     if (!modules.length) wrap.append(h(ui, 'p', 'ph-placeholder', L('还没有模块。选中节点后可以「构建成模块」。', 'No modules yet. Select a node to build one.')));
     for (const module of modules) {
       const row = h(ui, 'div', 'ph-bp__librow');
-      row.append(h(ui, 'span', 'ph-bp__libname', `${module.name} · ${module.version}`), h(ui, 'span', 'ph-bp__tiny', module.builtFrom ? L('自构建', 'built') : module.category || ''));
+      row.append(h(ui, 'span', 'ph-bp__libname', `${module.name} · ${module.version}`), h(ui, 'span', 'ph-bp__tiny', module.builtFrom ? L('自构建', 'built') : module.pack ? `${module.pack} · ${module.category || ''}` : module.category || ''));
       const del = h(ui, 'button', 'ph-btn ph-btn--ghost ph-btn--sm', L('删除', 'Delete'));
       del.type = 'button';
       del.addEventListener('click', () => {
@@ -4105,7 +4225,22 @@ function mountBlueprint(ctx) {
       dirty = true;
       render();
     });
-    wrap.append(name, version, category, params, text, err, add);
+    const zipInput = h(ui, 'input');
+    zipInput.type = 'file';
+    zipInput.accept = '.zip,application/zip';
+    zipInput.hidden = true;
+    zipInput.setAttribute('aria-label', L('导入技能包 zip', 'Import a skill pack zip'));
+    zipInput.addEventListener('change', () => {
+      const chosen = zipInput.files && zipInput.files[0];
+      if (chosen) void importPack(chosen);
+      zipInput.value = '';
+    });
+    wrap.append(button(ctx, L('导入 zip 包…', 'Import a zip pack…'), 'ph-btn ph-btn--outline ph-btn--sm', () => zipInput.click()), zipInput);
+    wrap.append(h(ui, 'p', 'ph-field__note', L('zip 里每个 SKILL.md 或 agents/*.md 成为一个模块;也可放 blueprint-pack.json 自己声明。', 'Each SKILL.md or agents/*.md in the zip becomes a module; a blueprint-pack.json may declare them.')));
+    const manual = h(ui, 'details', 'ph-bp__manual');
+    manual.append(h(ui, 'summary', null, L('手动添加一个模块', 'Add one module by hand')));
+    manual.append(name, version, category, params, text, err, add);
+    wrap.append(manual);
     return wrap;
   }
 
