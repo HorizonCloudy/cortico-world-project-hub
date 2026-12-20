@@ -1459,7 +1459,7 @@ export class ProjectHubService {
   }
 
   /** 供工具回执注入的紧凑提示;没有启用卡时返回 undefined。 */
-  async experienceHint(code?: string, projectId?: string): Promise<string | undefined> {
+  async experienceHint(code?: string, projectId?: string, text?: string): Promise<string | undefined> {
     // 不信任文件里的 enabled:必须有磁盘上通过的评估报告才注入,
     // 这样别的 World 直接改卡片文件也绕不过证据闸。
     const verified: ExperienceCard[] = [];
@@ -1468,7 +1468,7 @@ export class ProjectHubService {
       const report = await this.evaluator.report(card.id);
       if (report?.passed === true) verified.push(card);
     }
-    const selected = selectCards(verified, { code, projectId });
+    const selected = selectCards(verified, { code, projectId, text });
     return selected.text || undefined;
   }
 

@@ -9,8 +9,8 @@ const WRITE_DECLS = PROJ_TOOL_DECLS.filter(
 );
 
 /** 回执尾部追加经验卡提示(人类审核过的卡,按需注入;没有启用卡时为空串)。 */
-async function withExperienceHint(svc: ProjectHubService, projectId: string, text: string): Promise<string> {
-  const hint = await svc.experienceHint(undefined, projectId);
+async function withExperienceHint(svc: ProjectHubService, projectId: string, text: string, context?: string): Promise<string> {
+  const hint = await svc.experienceHint(undefined, projectId, context);
   return text + (hint ? `\n\n[经验卡提示 · 人类审核过的]\n${hint}` : '');
 }
 
@@ -49,9 +49,10 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
       ),
 
     proj_todo_update: async (args) => {
+      const todoId = reqStr(args, 'todoId');
       const project = await svc.updateTodo(
         reqStr(args, 'projectId'),
-        reqStr(args, 'todoId'),
+        todoId,
         {
           title: args.title,
           detail: args.detail,
@@ -62,12 +63,15 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
         'ai',
       );
       // 任务进入进行中时提醒:这是经验卡最有用的时刻,而不是每次读项目才看到。
-      return args.status === 'doing' ? withExperienceHint(svc, project.id, json(project)) : json(project);
+      const todo = project.todos.find((item) => item.id === todoId);
+      return args.status === 'doing' ? withExperienceHint(svc, project.id, json(project), todo ? todo.title : undefined) : json(project);
     },
 
     proj_todo_done: async (args) => {
-      const project = await svc.completeTodo(reqStr(args, 'projectId'), reqStr(args, 'todoId'), optStr(args, 'note'), 'ai');
-      return withExperienceHint(svc, project.id, json(project));
+      const todoId = reqStr(args, 'todoId');
+      const project = await svc.completeTodo(reqStr(args, 'projectId'), todoId, optStr(args, 'note'), 'ai');
+      const todo = project.todos.find((item) => item.id === todoId);
+      return withExperienceHint(svc, project.id, json(project), todo ? todo.title : undefined);
     },
 
     proj_proposal_add: async (args) =>

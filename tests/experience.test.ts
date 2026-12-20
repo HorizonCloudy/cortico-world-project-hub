@@ -97,6 +97,17 @@ describe('经验卡', () => {
     expect(() => parseCard({ id: 'x', title: 't', whenToUse: 'w', exitRule: 'e' })).toThrow();
   });
 
+  it('有查询文本时,词面相关的卡排前面', async () => {
+    await store.propose({ title: '先备份再覆盖', whenToUse: '覆盖文档前', exitRule: '回执含 backupId' }, 'ai');
+    await store.propose({ title: '小步提交', whenToUse: '改代码时', exitRule: '测试通过' }, 'ai');
+    const cards = await store.list();
+    for (const card of cards) await store.setEnabled(card.id, true);
+    const backup = cards.find((card) => card.title === '先备份再覆盖')!;
+    const commit = cards.find((card) => card.title === '小步提交')!;
+    expect(selectCards(await store.list(), { text: '要覆盖文档了' }).ids[0]).toBe(backup.id);
+    expect(selectCards(await store.list(), { text: '提交代码' }).ids[0]).toBe(commit.id);
+  });
+
   it('被可用新卡替代的旧卡不再注入,历史仍保留', async () => {
     const old = await store.propose(base(1), 'ai');
     await store.setEnabled(old.id, true);

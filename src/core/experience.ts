@@ -171,8 +171,57 @@ export function suggestRetire(card: Pick<ExperienceCard, 'helpful' | 'harmful'>)
   return card.harmful >= 3 && card.harmful > card.helpful + 1;
 }
 
-/** 按错误码挑最相关的卡,再按 token 预算截断;返回可注入的文本与用掉的卡 id。 */
-export function selectCards(cards: readonly ExperienceCard[], opts?: { code?: string; projectId?: string; budget?: number }): { text: string; ids: string[] } {
+/** 选择时的上下文:错误码、项目、查询文本(任务标题、项目摘要…)与预算。 */
+export interface SelectOptions {
+  code?: string;
+  projectId?: string;
+  budget?: number;
+  /** 查询文本:做词法相关性排序用(没有嵌入模型也能多一个信号)。 */
+  text?: string;
+}
+
+/** 切成小写词与记号(含中文连续段、错误码里的下划线与点);中文另补二元组,免得长句整段匹配不上。 */
+function terms(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of String(text || '')
+    .toLowerCase()
+    .split(/[^a-z0-9\u4e00-\u9fff_.-]+/)) {
+    if (raw.length < 2) continue;
+    out.push(raw);
+    if (/[\u4e00-\u9fff]/.test(raw) && raw.length > 2) {
+      for (let i = 0; i + 2 <= raw.length; i += 1) out.push(raw.slice(i, i + 2));
+    }
+  }
+  return out;
+}
+
+/**
+ * 词法相关性:查询词命中卡的哪些字段,取该字段的最高权重累加。
+ * 这是「多信号检索」里不需要模型的那一路:关键词 + 实体(错误码、工具名)+ 标题/适用时机的加权。
+ */
+export function lexicalScore(card: ExperienceCard, query: string): number {
+  const queryTerms = terms(query);
+  if (!queryTerms.length) return 0;
+  const fields: Array<[string, number]> = [
+    [card.title, 3],
+    [card.whenToUse, 2],
+    [card.errorHints.map((hint) => `${hint.code} ${hint.nextAction}`).join(' '), 2],
+    [card.goldenRecipe ?? '', 1.5],
+    [card.antiPatterns.join(' '), 1.5],
+    [card.preFlight.join(' '), 1.5],
+    [card.exitRule, 1],
+  ].map(([text, weight]) => [String(text).toLowerCase(), weight as number]);
+  let score = 0;
+  for (const term of new Set(queryTerms)) {
+    let weight = 0;
+    for (const [text, fieldWeight] of fields) if (text.includes(term)) weight = Math.max(weight, fieldWeight);
+    score += weight;
+  }
+  return score;
+}
+
+/** 按错误码挑最相关的卡,再按词法相关、净分、新旧排序,最后按 token 预算截断。 */
+export function selectCards(cards: readonly ExperienceCard[], opts?: SelectOptions): { text: string; ids: string[] } {
   const budget = opts?.budget ?? EXPERIENCE_LIMITS.injectTokenBudget;
   const now = Date.now();
   // 替代链:后继卡本身可用时，被它取代的旧卡不再注入(旧卡仍是历史，不删除)。
@@ -193,6 +242,9 @@ export function selectCards(cards: readonly ExperienceCard[], opts?: { code?: st
     const hitA = opts?.code && a.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
     const hitB = opts?.code && b.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
     if (hitA !== hitB) return hitB - hitA;
+    const lexA = opts?.text ? lexicalScore(a, opts.text) : 0;
+    const lexB = opts?.text ? lexicalScore(b, opts.text) : 0;
+    if (lexA !== lexB) return lexB - lexA;
     const net = b.helpful - b.harmful - (a.helpful - a.harmful);
     // 净分相同时新的优先:旧结论随时间更容易过时。
     return net !== 0 ? net : Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
