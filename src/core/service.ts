@@ -57,7 +57,7 @@ import {
 } from './scaffold.ts';
 import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type HarnessReceipt, type TrashEntry } from './store.ts';
 import { writeFileAtomic } from './persist.ts';
-import { ExperienceStore, selectCards, type ExperienceCard } from './experience.ts';
+import { ExperienceStore, selectCards, suggestRetire, type ExperienceCard } from './experience.ts';
 import { PreimageLog, type PreimageRecord } from './preimage.ts';
 import { ProjectSpace, type SpaceSearchResult } from './project-space.ts';
 import { EvalStore, runEvaluation, type EvalCase, type EvalReport } from './evaluator.ts';
@@ -1414,8 +1414,9 @@ export class ProjectHubService {
   // 经验卡(AI 只能提议;启用/删除是人类专属)
   // -------------------------------------------------------------------------
 
-  async listExperience(): Promise<ExperienceCard[]> {
-    return this.experience.list();
+  /** 经验卡列表;带一个派生标记:反馈明确有害的卡建议退役(注入已自动跳过它)。 */
+  async listExperience(): Promise<Array<ExperienceCard & { suggestRetire: boolean }>> {
+    return (await this.experience.list()).map((card) => ({ ...card, suggestRetire: suggestRetire(card) }));
   }
 
   async proposeExperience(input: Record<string, unknown>, actor: Actor): Promise<ExperienceCard> {

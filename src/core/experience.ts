@@ -142,6 +142,14 @@ export function formatCard(card: ExperienceCard): string {
   return lines.join('\n');
 }
 
+/**
+ * 建议退役:反馈明确说它有害(至少 3 次有害,且有害明显多于有用)。
+ * 只是建议:注入会跳过它,是否停用或删除仍由人类决定。
+ */
+export function suggestRetire(card: Pick<ExperienceCard, 'helpful' | 'harmful'>): boolean {
+  return card.harmful >= 3 && card.harmful > card.helpful + 1;
+}
+
 /** 按错误码挑最相关的卡,再按 token 预算截断;返回可注入的文本与用掉的卡 id。 */
 export function selectCards(cards: readonly ExperienceCard[], opts?: { code?: string; projectId?: string; budget?: number }): { text: string; ids: string[] } {
   const budget = opts?.budget ?? EXPERIENCE_LIMITS.injectTokenBudget;
@@ -149,6 +157,7 @@ export function selectCards(cards: readonly ExperienceCard[], opts?: { code?: st
   const enabled = cards.filter(
     (c) =>
       c.enabled &&
+      !suggestRetire(c) &&
       (!c.expiresAt || Date.parse(c.expiresAt) > now) &&
       (!opts?.projectId || c.scope === 'global' || c.scope === opts.projectId),
   );
@@ -156,7 +165,9 @@ export function selectCards(cards: readonly ExperienceCard[], opts?: { code?: st
     const hitA = opts?.code && a.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
     const hitB = opts?.code && b.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
     if (hitA !== hitB) return hitB - hitA;
-    return b.helpful - b.harmful - (a.helpful - a.harmful);
+    const net = b.helpful - b.harmful - (a.helpful - a.harmful);
+    // 净分相同时新的优先:旧结论随时间更容易过时。
+    return net !== 0 ? net : Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
   });
   const parts: string[] = [];
   const ids: string[] = [];

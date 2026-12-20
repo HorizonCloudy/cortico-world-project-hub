@@ -13,6 +13,7 @@ import {
   estimateTokens,
   parseCard,
   selectCards,
+  suggestRetire,
 } from '../src/core/experience.ts';
 
 let dataDir: string;
@@ -94,6 +95,16 @@ describe('经验卡', () => {
   it('坏卡 fail-closed', () => {
     expect(() => parseCard({ id: 'x', title: '' })).toThrow();
     expect(() => parseCard({ id: 'x', title: 't', whenToUse: 'w', exitRule: 'e' })).toThrow();
+  });
+
+  it('反馈明确有害的卡不再注入,并建议退役', async () => {
+    const card = await store.propose(base(1), 'ai');
+    await store.setEnabled(card.id, true);
+    expect(selectCards(await store.list()).ids).toContain(card.id);
+    for (let i = 0; i < 3; i += 1) await store.recordFeedback(card.id, false);
+    const harmful = (await store.list())[0]!;
+    expect(suggestRetire(harmful)).toBe(true);
+    expect(selectCards(await store.list()).ids).not.toContain(card.id);
   });
 
   it('token 估算随文本增长', () => {
