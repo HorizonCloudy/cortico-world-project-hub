@@ -178,6 +178,22 @@ export interface SelectOptions {
   budget?: number;
   /** 查询文本:做词法相关性排序用(没有嵌入模型也能多一个信号)。 */
   text?: string;
+  /** 向量信号:查询向量与每张卡的向量(按卡 id)。缺卡 = 没有信号。 */
+  vectors?: { query: readonly number[]; cards: Map<string, readonly number[]> };
+}
+
+/** 余弦相似度;维度不一致或零向量时返回 -1(当作没有信号)。 */
+export function cosine(a: readonly number[], b: readonly number[]): number {
+  if (!a.length || a.length !== b.length) return -1;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    dot += a[i]! * b[i]!;
+    na += a[i]! * a[i]!;
+    nb += b[i]! * b[i]!;
+  }
+  return na && nb ? dot / Math.sqrt(na * nb) : -1;
 }
 
 /** 切成小写词与记号(含中文连续段、错误码里的下划线与点);中文另补二元组,免得长句整段匹配不上。 */
@@ -242,6 +258,11 @@ export function selectCards(cards: readonly ExperienceCard[], opts?: SelectOptio
     const hitA = opts?.code && a.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
     const hitB = opts?.code && b.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
     if (hitA !== hitB) return hitB - hitA;
+    if (opts?.vectors) {
+      const simA = opts.vectors.cards.has(a.id) ? cosine(opts.vectors.query, opts.vectors.cards.get(a.id)!) : -1;
+      const simB = opts.vectors.cards.has(b.id) ? cosine(opts.vectors.query, opts.vectors.cards.get(b.id)!) : -1;
+      if (simA !== simB) return simB - simA;
+    }
     const lexA = opts?.text ? lexicalScore(a, opts.text) : 0;
     const lexB = opts?.text ? lexicalScore(b, opts.text) : 0;
     if (lexA !== lexB) return lexB - lexA;

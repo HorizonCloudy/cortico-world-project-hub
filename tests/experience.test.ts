@@ -97,6 +97,17 @@ describe('经验卡', () => {
     expect(() => parseCard({ id: 'x', title: 't', whenToUse: 'w', exitRule: 'e' })).toThrow();
   });
 
+  it('有向量时按余弦相似度排序', async () => {
+    await store.propose({ title: '卡 A', whenToUse: '甲场景', exitRule: '甲' }, 'ai');
+    await store.propose({ title: '卡 B', whenToUse: '乙场景', exitRule: '乙' }, 'ai');
+    const cards = await store.list();
+    for (const card of cards) await store.setEnabled(card.id, true);
+    const a = cards.find((card) => card.title === '卡 A')!;
+    const b = cards.find((card) => card.title === '卡 B')!;
+    const vectors = { query: [1, 0], cards: new Map([[a.id, [0, 1]], [b.id, [1, 0]]]) };
+    expect(selectCards(await store.list(), { vectors }).ids[0]).toBe(b.id);
+  });
+
   it('有查询文本时,词面相关的卡排前面', async () => {
     await store.propose({ title: '先备份再覆盖', whenToUse: '覆盖文档前', exitRule: '回执含 backupId' }, 'ai');
     await store.propose({ title: '小步提交', whenToUse: '改代码时', exitRule: '测试通过' }, 'ai');

@@ -13,6 +13,7 @@ import type { WorldHost } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
 import { PROJECT_HUB_CONFIG_GROUP, PROJECT_HUB_DEFAULTS, type ExecutionMode, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
 import { DocMonitor, type DocChange, type TrackedDoc } from './docs.ts';
+import { EmbeddingClient } from './embedding.ts';
 import { ForgeError } from './errors.ts';
 import { HarnessRunner, resolveCommand, type HarnessEntry, type HarnessRun } from './harness.ts';
 import { isTerminalStatus } from './harness-ledger.ts';
@@ -57,7 +58,7 @@ import {
 } from './scaffold.ts';
 import { ProjectStore, RevisionConflictError, type AuditActor, type BackupEntry, type HarnessReceipt, type TrashEntry } from './store.ts';
 import { writeFileAtomic } from './persist.ts';
-import { ExperienceStore, selectCards, suggestRetire, type ExperienceCard } from './experience.ts';
+import { ExperienceStore, cardDigest, formatCard, selectCards, suggestRetire, type ExperienceCard } from './experience.ts';
 import { PreimageLog, type PreimageRecord } from './preimage.ts';
 import { ProjectSpace, type SpaceSearchResult } from './project-space.ts';
 import { EvalStore, runEvaluation, type EvalCase, type EvalReport } from './evaluator.ts';
@@ -206,6 +207,8 @@ export class ProjectHubService {
   /** 回执管线:串行落盘、可等待;停机前必须 flush。 */
   private readonly blueprints: Blueprints;
   private readonly receipts: HarnessReceiptSink;
+  /** 经验卡的向量检索(本地 Ollama 或云 API);失败时自动退回词法排序。 */
+  private readonly embeddings: EmbeddingClient;
   /** 挂载时校验出的审计链状态;面板读它。 */
   private auditChain: { ok: boolean; brokenAt?: number; truncated?: boolean } = { ok: true };
   private readonly ownLog: ServiceLog;
@@ -216,6 +219,21 @@ export class ProjectHubService {
     this.store = new ProjectStore({ dataDir: ctx.dataDir });
     this.blueprints = new Blueprints(this, this.store.root, (msg) => this.log.warn(msg));
     this.experience = new ExperienceStore({ dataDir: ctx.dataDir });
+    this.embeddings = new EmbeddingClient({
+      config: () => {
+        const cfg = this.cfg();
+        return {
+          backend: cfg.embeddingBackend === 'api' || cfg.embeddingBackend === 'ollama' ? cfg.embeddingBackend : 'off',
+          model: String(cfg.embeddingModel || ''),
+          endpoint: String(cfg.embeddingEndpoint || ''),
+          secretName: String(cfg.embeddingSecret || ''),
+          timeoutMs: 4000,
+        };
+      },
+      dataDir: ctx.dataDir,
+      secret: (name) => this.ctx.secret(name),
+      warn: (message) => this.log.warn(message),
+    });
     this.preimages = new PreimageLog({ dataDir: ctx.dataDir });
     this.space = new ProjectSpace({
       sandbox: () => this.sandbox(),
@@ -1468,7 +1486,14 @@ export class ProjectHubService {
       const report = await this.evaluator.report(card.id);
       if (report?.passed === true) verified.push(card);
     }
-    const selected = selectCards(verified, { code, projectId, text });
+    let vectors: { query: number[]; cards: Map<string, number[]> } | undefined;
+    if (text && this.embeddings.available()) {
+      // 向量只是加分信号:取不到就退回词法排序,不让注入失败。
+      const cardVectors = await this.embeddings.cardVectors(verified.map((card) => [cardDigest(card), formatCard(card)]));
+      const query = (await this.embeddings.embed([text]))?.[0];
+      if (query) vectors = { query, cards: cardVectors };
+    }
+    const selected = selectCards(verified, { code, projectId, text, vectors });
     return selected.text || undefined;
   }
 

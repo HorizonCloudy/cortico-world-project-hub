@@ -78,6 +78,14 @@ export interface ProjectHubConfigSection {
   harnessMaxActive: number;
   /** Harness 可用性自动扫描间隔(秒);0 关闭。 */
   harnessHealthIntervalSec: number;
+  /** 向量检索后端:off 关闭;ollama 用本机 Ollama;api 用 OpenAI 兼容的嵌入接口。 */
+  embeddingBackend: 'off' | 'ollama' | 'api';
+  /** 嵌入模型名(如 nomic-embed-text、text-embedding-3-small)。 */
+  embeddingModel: string;
+  /** 后端地址:Ollama 例如 http://127.0.0.1:11434;api 后端填到 /v1 为止。 */
+  embeddingEndpoint: string;
+  /** api 后端用的密钥名:值只从部署环境读,不入库。 */
+  embeddingSecret: string;
   /** 审计日志保留天数。 */
   auditRetentionDays: number;
 }
@@ -103,6 +111,10 @@ export const PROJECT_HUB_DEFAULTS: ProjectHubConfigSection = {
   harnessMaxOutputBytes: 262144,
   harnessMaxActive: 8,
   harnessHealthIntervalSec: 60,
+  embeddingBackend: 'ollama',
+  embeddingModel: 'nomic-embed-text',
+  embeddingEndpoint: 'http://127.0.0.1:11434',
+  embeddingSecret: 'PROJECT_HUB_EMBEDDING_KEY',
   auditRetentionDays: 30,
 };
 
@@ -246,6 +258,31 @@ export const PROJECT_HUB_CONFIG_GROUP: ConfigGroup = {
         minimum: 0,
         maximum: 3600,
         'x-suffix': '秒',
+      },
+      'worlds.project-hub.embeddingBackend': {
+        type: 'string',
+        title: '向量检索后端',
+        description: 'off 关闭;ollama 用本机 Ollama(本地、免费、推荐默认);api 用 OpenAI 兼容的嵌入接口(语义最好,需要密钥,卡的内容会发给对方)。',
+        enum: ['off', 'ollama', 'api'],
+        'x-hot': true,
+      },
+      'worlds.project-hub.embeddingModel': {
+        type: 'string',
+        title: '嵌入模型',
+        description: '如 nomic-embed-text(Ollama)或 text-embedding-3-small(api)。',
+        'x-hot': true,
+      },
+      'worlds.project-hub.embeddingEndpoint': {
+        type: 'string',
+        title: '嵌入服务地址',
+        description: 'Ollama 例如 http://127.0.0.1:11434;api 后端填到 /v1 为止。',
+        'x-hot': true,
+      },
+      'worlds.project-hub.embeddingSecret': {
+        type: 'string',
+        title: 'api 后端的密钥名',
+        description: '只写变量名;密钥值由部署环境提供,不入库。',
+        'x-hot': true,
       },
       'worlds.project-hub.auditRetentionDays': {
         type: 'integer',
