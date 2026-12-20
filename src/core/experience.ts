@@ -6,6 +6,7 @@
  * - 有界:卡片总数、启用数、注入 token 预算都有上限(池子无界会从「越用越强」变成「越用越差」)。
  * - 计数:helpful / harmful 由使用反馈原位累加,不重写正文(避免 context collapse)。
  */
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { cleanText, newId } from './model.ts';
@@ -36,6 +37,8 @@ export interface ExperienceCard {
   expiresAt?: string;
   /** 来源(证据出处,如审计条目或 Harness 运行 id)。 */
   source?: string;
+  /** 内容摘要(内容寻址):同内容的卡不重复收,也便于以后的包继承。 */
+  digest?: string;
   /** 只有人类能改。 */
   enabled: boolean;
   uses: number;
@@ -123,6 +126,8 @@ export function parseCard(raw: unknown): ExperienceCard {
   if (supersedes) card.supersedes = supersedes;
   const source = o.source === undefined || o.source === null || o.source === '' ? undefined : str(o.source, 'source', 200);
   if (source) card.source = source;
+  const digest = o.digest === undefined || o.digest === null || o.digest === '' ? undefined : str(o.digest, 'digest', 64);
+  if (digest) card.digest = digest;
   if (o.expiresAt !== undefined && o.expiresAt !== null && o.expiresAt !== '') {
     const expiresAt = str(o.expiresAt, 'expiresAt', 64);
     if (Number.isNaN(Date.parse(expiresAt))) throw new ExperienceError('expiresAt 不是合法时间');
@@ -140,6 +145,22 @@ export function formatCard(card: ExperienceCard): string {
   lines.push(`收尾:${card.exitRule}`);
   if (card.errorHints.length) lines.push(`出错时:${card.errorHints.map((h) => `${h.code}→${h.nextAction}`).join(';')}`);
   return lines.join('\n');
+}
+
+/**
+ * 内容摘要:只算「经验本身」(适用时机、反模式、前置检查、配方、退出规则、错误提示),
+ * 不算标题、作用域、计数与启用状态。同内容 = 同一条经验,换个标题也一样。
+ */
+export function cardDigest(card: Pick<ExperienceCard, 'whenToUse' | 'antiPatterns' | 'preFlight' | 'goldenRecipe' | 'exitRule' | 'errorHints'>): string {
+  const canonical = JSON.stringify([
+    card.whenToUse.trim(),
+    card.antiPatterns,
+    card.preFlight,
+    card.goldenRecipe ?? '',
+    card.exitRule.trim(),
+    card.errorHints.map((hint) => [hint.code, hint.nextAction]),
+  ]);
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
 }
 
 /**
@@ -261,6 +282,12 @@ export class ExperienceStore {
     });
     // 与已有卡标题重复时不拒绝,但要求证据里能看出区别:这里只做精确标题去重。
     if (cards.some((c) => c.title === card.title)) throw new ExperienceError(`已有同名经验卡:${card.title}`);
+    // 内容寻址:同样的经验换个标题也不重复收(也为以后跨部署继承留一个稳定标识)。
+    const digest = cardDigest(card);
+    if (cards.some((c) => (c.digest ?? cardDigest(c)) === digest)) {
+      throw new ExperienceError('已存在内容相同的经验卡:请引用或替代旧卡,不要重复提议');
+    }
+    card.digest = digest;
     await this.write(card);
     void actor;
     return card;
