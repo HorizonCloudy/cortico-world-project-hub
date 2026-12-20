@@ -105,6 +105,19 @@ git config core.hooksPath .githooks    # 一次性:pre-commit 自动跑快检
 pnpm check:extension <本包目录>
 ```
 
+## 致谢
+
+- **Cortico / Coopanion**(Pal-AI-Lab):本扩展运行的平台，契约见 [Cortico](https://github.com/Pal-AI-Lab/Cortico)。脚手架结构派生自官方扩展模板(见 `NOTICE`)。
+- **ComfyUI**(含其前端改造版的 LiteGraph):节点图的执行模型(依赖计数、缓存跳过、模式与旁路)与「工作流图 / 执行图」分离的设计参照。
+- **Node-RED**:画布交互的参照(动作注册表、空白处快速添加、摘线重连、删除并重接)。
+- **Tina Foundation**(rtmhjx/tina-foundation):`EVOLUTION.md` 的记忆冰山分层(L0 事实 / L1 经验 / L2 画布)。
+- **自我进化 World**(rtmhjx/cortico-world-self-evolution):经验卡的数据结构与账本纪律是参照;本扩展刻意不采用它无沙箱的权限模型。
+- **DeepSeek Harness / dsh**(N.E.K.O 生态维护):可选的被委派 Agent CLI;本包不包含它。
+- 蓝图模块库的用法参考了 mattpocock/skills、pstack、agency-agents、workflow-forge、addyosmani/agent-skills、superpowers 等技能生态;这些技能的内容不随本包分发，由使用者按需通过 zip 技能包导入。
+- Claude Code、Codex CLI、Gemini CLI、OpenCode、GitHub Copilot CLI 等:自动搜索名单里认识的外部 Agent CLI，只按命令名查找，不捆绑、不修改。
+
+以上均为设计或生态上的参照，本包不包含它们的代码或内容。
+
 ## 许可证
 
 MIT。
