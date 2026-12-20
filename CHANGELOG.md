@@ -1,10 +1,13 @@
+## 0.0.1-Alpha7
+
+- Harness 白名单支持「自动搜索本机的 Agent CLI」:扫描 PATH 上已知的命令(只解析、不执行)并一键登记;参数仍需按各自 CLI 补全。名单含 claude、codex、gemini、aider、opencode、goose、qwen、cursor-agent、copilot、crush、zcode，以及 dsh / deepseek(DeepSeek Harness)。
+
 ## 0.0.1-Alpha6
 
 - 修复环境提示词的模板变量不被识别:宿主模板的变量名只允许 `[\w.]`,改为 `projectHub.*`(连字符匹配不上)。
 - 任务进入进行中或完成时,回执附带经验卡提示(仍受启用数、卡片数与 token 预算上限)。
 - Harness 管理:只读的 `proj_harness_health` 静态探测命令能否解析(不执行任何命令);委派与批准前同样预检;连续失败三次熔断冷却 5 分钟;AI 并发委派上限可配置(`harnessMaxActive`)。
 - Harness 可用性周期扫描(间隔可配置、0 关闭):只在不可用或恢复时推事件，委派面板显示警示。
-- Harness 白名单支持「自动搜索本机的 Agent CLI」:扫描 PATH 上已知的命令(只解析、不执行)并一键登记;参数仍需按各自 CLI 补全。
 - 测试:收尾钩子超时放宽到 30 秒，消除 Windows 高负载下的偶发失败。
 
 ## 0.0.1-Alpha5
