@@ -3019,7 +3019,7 @@ function mountSettings(ctx) {
     const found = await call(ctx, t, 'discoverHarnesses', []);
     if (!found) return;
     const m = showModal(L('自动搜索 Harness', 'Discover harnesses'), { wide: true });
-    m.body.append(h(ui, 'p', 'ph-copy', L('只检查 PATH 上是否存在这些命令,不执行它们。参数(例如让 CLI 读 stdin 的 -p)需要按各自的说明补全。', 'This only checks whether these commands exist on PATH; nothing is executed. Arguments (for example -p so the CLI reads stdin) still need to be filled in per CLI.')));
+    m.body.append(h(ui, 'p', 'ph-copy', L('只检查 PATH 上是否存在这些命令,不执行它们。登记时会带上各自的常见无头参数,请在表单里核对一遍。', 'This only checks whether these commands exist on PATH; nothing is executed. Each entry comes with its usual headless arguments; review them in the form.')));
     if (!found.length) {
       m.body.append(h(ui, 'div', 'ph-placeholder', L('PATH 上没有找到已知的 Agent CLI,或它们已经登记过了。', 'No known agent CLI found on PATH, or they are already registered.')));
     }
@@ -3028,7 +3028,7 @@ function mountSettings(ctx) {
       const txt = h(ui, 'div', 'ph-listrow__text');
       txt.append(h(ui, 'div', 'ph-listrow__title', `${item.label} · ${item.command}`), h(ui, 'div', 'ph-listrow__meta ph-mono', item.resolved));
       row.append(txt, button(ctx, t.add, 'ph-btn ph-btn--outline ph-btn--sm', async () => {
-        const entry = { id: item.id, label: item.label, command: item.command, args: [], cwd: 'project', timeoutMs: 0, maxOutputBytes: 0, envAllow: [], stdinPrompt: true };
+        const entry = { id: item.id, label: item.label, command: item.command, args: item.args || [], cwd: 'project', timeoutMs: 0, maxOutputBytes: 0, envAllow: [], stdinPrompt: item.stdinPrompt !== false };
         const res = await call(ctx, t, 'addHarness', [entry]);
         if (res === undefined) return;
         toast(ctx, t.added, 'plain');

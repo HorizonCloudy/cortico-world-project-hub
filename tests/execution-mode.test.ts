@@ -14,6 +14,7 @@ import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
 import { PROJECT_HUB } from '../src/definition.ts';
 import type { HarnessEntryConfig, ProjectHubConfigSection } from '../src/config.ts';
 import { ProjectHubService } from '../src/core/service.ts';
+import { resolveHarnessArgs } from '../src/core/harness-channel.ts';
 import type { HarnessRun } from '../src/core/harness.ts';
 import type { Project } from '../src/core/model.ts';
 import type { HarnessReceipt } from '../src/core/store.ts';
@@ -315,6 +316,10 @@ describe('审批与执行档位', () => {
     expect(svc.harnessStatus()).toEqual([]);
   });
 
+  it('参数模板支持 {prompt} 占位符', () => {
+    expect(resolveHarnessArgs(['--msg', '{prompt}', '{runId}'], { runId: 'r1', projectRoot: 'C:/p', promptFile: 'C:/f', prompt: '你好' })).toEqual(['--msg', '你好', 'r1']);
+  });
+
   it('自动搜索已知 Agent CLI,排除已登记的命令', async () => {
     const bin = join(scratch, 'bin');
     await mkdir(bin, { recursive: true });
@@ -324,7 +329,7 @@ describe('审批与执行档位', () => {
     try {
       ctx.cfg.harnesses = [];
       const found = await svc.discoverHarnesses();
-      expect(found.some((item) => item.command === 'claude')).toBe(true);
+      expect(found.find((item) => item.command === 'claude')).toMatchObject({ args: ['-p'], stdinPrompt: true });
       await svc.addHarness({ ...echoHarness(), id: 'claude', label: 'Claude', command: 'claude' }, 'human');
       const again = await svc.discoverHarnesses();
       expect(again.some((item) => item.command === 'claude')).toBe(false);

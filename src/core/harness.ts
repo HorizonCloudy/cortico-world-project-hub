@@ -207,7 +207,7 @@ export class HarnessRunner {
       prompt,
       cwd,
       // 排队待审或直接执行都在这里披露:实际命令、解析后的参数、cwd、环境变量白名单、超时与上限。
-      environment: this.describeEnvironment(entry, id, cwd),
+      environment: this.describeEnvironment(entry, id, cwd, prompt),
       createdAt: this.deps.now(),
       requestedBy: input.requestedBy,
       rev: 1,
@@ -237,13 +237,13 @@ export class HarnessRunner {
    * 派发前披露:用与执行相同的口径算出生效超时、输出上限和解析后的参数。
    * 这里只算不跑:{promptFile} 只给出将来会用的路径,不提前写文件。
    */
-  private describeEnvironment(entry: HarnessEntry, runId: string, cwd: string): HarnessEnvironment {
+  private describeEnvironment(entry: HarnessEntry, runId: string, cwd: string, prompt = ''): HarnessEnvironment {
     const timeoutMs = effectiveTimeoutMs(entry, this.deps.timeoutMs());
     const maxOutputBytes = effectiveMaxOutputBytes(entry, this.deps.maxOutputBytes());
     const promptFile = entry.args.some((a) => a.includes('{promptFile}')) ? path.join(this.deps.logDir, `${runId}-prompt.txt`) : '';
     return {
       command: entry.command,
-      args: resolveHarnessArgs(entry.args, { runId, projectRoot: cwd, promptFile }),
+      args: resolveHarnessArgs(entry.args, { runId, projectRoot: cwd, promptFile, prompt }),
       cwd,
       envAllow: [...entry.envAllow],
       timeoutMs,
@@ -298,7 +298,7 @@ export class HarnessRunner {
     }
     // 披露与执行必须一致:待审期间条目或全局参数被改过,就不能拿旧披露去批准。
     if (pending.environment) {
-      const now = this.describeEnvironment(entry, pending.id, pending.environment.cwd ?? '');
+      const now = this.describeEnvironment(entry, pending.id, pending.environment.cwd ?? '', pending.prompt);
       const changed: string[] = [];
       if (now.command !== pending.environment.command) changed.push('command');
       if (JSON.stringify(now.args) !== JSON.stringify(pending.environment.args)) changed.push('args');

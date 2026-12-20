@@ -97,21 +97,25 @@ export interface HarnessHealth {
   reason?: string;
 }
 
-/** 自动搜索时认识的 Agent CLI(只查 PATH,不执行)。参数仍需按各自 CLI 补全。 */
-const KNOWN_HARNESS_COMMANDS: ReadonlyArray<{ command: string; label: string }> = [
-  { command: 'claude', label: 'Claude Code' },
-  { command: 'codex', label: 'Codex CLI' },
-  { command: 'gemini', label: 'Gemini CLI' },
-  { command: 'aider', label: 'Aider' },
-  { command: 'opencode', label: 'OpenCode' },
-  { command: 'goose', label: 'Goose' },
-  { command: 'qwen', label: 'Qwen Code' },
-  { command: 'cursor-agent', label: 'Cursor Agent' },
-  { command: 'copilot', label: 'GitHub Copilot CLI' },
-  { command: 'crush', label: 'Crush' },
-  { command: 'zcode', label: 'ZCode' },
-  { command: 'dsh', label: 'DeepSeek Harness' },
-  { command: 'deepseek', label: 'DeepSeek Harness' },
+/**
+ * 自动搜索时认识的 Agent CLI(只查 PATH,不执行)。
+ * 参数是本机实测过的无头调用(claude -p、codex exec、gemini -p、opencode run、dsh --profile headless);
+ * stdin 表示该 CLI 能从 stdin 读提示词,否则用 {prompt} 把提示词当参数传。没装的那些登记后请在面板里核对参数。
+ */
+const KNOWN_HARNESS_COMMANDS: ReadonlyArray<{ command: string; label: string; args: string[]; stdin: boolean }> = [
+  { command: 'claude', label: 'Claude Code', args: ['-p'], stdin: true },
+  { command: 'codex', label: 'Codex CLI', args: ['exec'], stdin: true },
+  { command: 'gemini', label: 'Gemini CLI', args: ['-p', '{prompt}'], stdin: false },
+  { command: 'aider', label: 'Aider', args: ['--message', '{prompt}'], stdin: false },
+  { command: 'opencode', label: 'OpenCode', args: ['run', '{prompt}'], stdin: false },
+  { command: 'goose', label: 'Goose', args: [], stdin: true },
+  { command: 'qwen', label: 'Qwen Code', args: ['-p', '{prompt}'], stdin: false },
+  { command: 'cursor-agent', label: 'Cursor Agent', args: ['-p'], stdin: true },
+  { command: 'copilot', label: 'GitHub Copilot CLI', args: ['-p'], stdin: true },
+  { command: 'crush', label: 'Crush', args: [], stdin: true },
+  { command: 'zcode', label: 'ZCode', args: [], stdin: true },
+  { command: 'dsh', label: 'DeepSeek Harness', args: ['--profile', 'headless'], stdin: true },
+  { command: 'deepseek', label: 'DeepSeek Harness', args: ['--profile', 'headless'], stdin: true },
 ];
 
 export interface DocReadResult {
@@ -421,16 +425,16 @@ export class ProjectHubService {
 
   /**
    * 在 PATH 上找已知的 Agent CLI(只解析,不执行),排除已登记的命令。
-   * 找到的只是命令本身;多数 CLI 还需要各自的参数才会读 stdin。
+   * 每个候选带它自己的无头调用参数与是否走 stdin。
    */
-  async discoverHarnesses(): Promise<Array<{ id: string; label: string; command: string; resolved: string }>> {
+  async discoverHarnesses(): Promise<Array<{ id: string; label: string; command: string; resolved: string; args: string[]; stdinPrompt: boolean }>> {
     const existing = new Set(this.harnessEntries().flatMap((entry) => [entry.command.toLowerCase(), entry.id.toLowerCase()]));
-    const out: Array<{ id: string; label: string; command: string; resolved: string }> = [];
+    const out: Array<{ id: string; label: string; command: string; resolved: string; args: string[]; stdinPrompt: boolean }> = [];
     for (const item of KNOWN_HARNESS_COMMANDS) {
       if (existing.has(item.command.toLowerCase())) continue;
       const resolved = await resolveCommand(item.command);
       if (!resolved || existing.has(resolved.toLowerCase())) continue;
-      out.push({ id: item.command, label: item.label, command: item.command, resolved });
+      out.push({ id: item.command, label: item.label, command: item.command, resolved, args: [...item.args], stdinPrompt: item.stdin });
     }
     return out;
   }

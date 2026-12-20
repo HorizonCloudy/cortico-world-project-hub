@@ -1,6 +1,7 @@
 ## 0.0.1-Alpha7
 
-- Harness 白名单支持「自动搜索本机的 Agent CLI」:扫描 PATH 上已知的命令(只解析、不执行)并一键登记;参数仍需按各自 CLI 补全。名单含 claude、codex、gemini、aider、opencode、goose、qwen、cursor-agent、copilot、crush、zcode，以及 dsh / deepseek(DeepSeek Harness)。
+- Harness 白名单支持「自动搜索本机的 Agent CLI」:扫描 PATH 上已知的命令(只解析、不执行)并一键登记，登记时带上各自的常见无头参数(claude `-p`、codex `exec`、gemini `-p {prompt}`、opencode `run {prompt}`、dsh `--profile headless` 等);名单含 claude、codex、gemini、aider、opencode、goose、qwen、cursor-agent、copilot、crush、zcode，以及 dsh / deepseek(DeepSeek Harness)。
+- Harness 参数模板新增 `{prompt}` 占位符:提示词可以当参数传给 CLI(如 `gemini -p {prompt}`),不读 stdin 的 CLI 也能用。
 
 ## 0.0.1-Alpha6
 

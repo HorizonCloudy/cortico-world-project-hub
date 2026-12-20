@@ -16,7 +16,7 @@ import type { HarnessEntryConfig } from '../config.ts';
 import type { HarnessLedger, HarnessRun } from './harness-ledger.ts';
 
 const TAIL = 4000;
-const PLACEHOLDER = /\{(promptFile|projectRoot|runId)\}/g;
+const PLACEHOLDER = /\{(promptFile|projectRoot|runId|prompt)\}/g;
 
 /**
  * 派发前披露里的固定说明:cwd 只是进程起点,不是权限边界。
@@ -24,11 +24,13 @@ const PLACEHOLDER = /\{(promptFile|projectRoot|runId)\}/g;
  */
 export const HARNESS_ENVIRONMENT_NOTE = '权限取决于被委派 harness 自身的运行环境;cwd 只是起点,不代表它只能在该目录活动';
 
-/** 参数模板里三个占位符的解析结果。 */
+/** 参数模板里四个占位符的解析结果。 */
 export interface HarnessArgVars {
   runId: string;
   projectRoot: string;
   promptFile: string;
+  /** 提示词正文:给「把提示词当参数」的 CLI 用(如 gemini -p <提示词>)。 */
+  prompt: string;
 }
 
 /** 把白名单条目的参数模板解析成实际参数;执行与派发前披露共用这一份实现。 */
@@ -37,7 +39,8 @@ export function resolveHarnessArgs(args: readonly string[], vars: HarnessArgVars
     arg
       .replace(/\{runId\}/g, vars.runId)
       .replace(/\{projectRoot\}/g, vars.projectRoot)
-      .replace(/\{promptFile\}/g, vars.promptFile),
+      .replace(/\{promptFile\}/g, vars.promptFile)
+      .replace(/\{prompt\}/g, vars.prompt),
   );
 }
 
@@ -232,7 +235,7 @@ export class CliChannel implements HarnessChannel {
       promptFile = path.join(this.deps.logDir, `${run.id}-prompt.txt`);
       await fs.writeFile(promptFile, run.prompt, 'utf8');
     }
-    return resolveHarnessArgs(entry.args, { runId: run.id, projectRoot: run.cwd ?? '', promptFile });
+    return resolveHarnessArgs(entry.args, { runId: run.id, projectRoot: run.cwd ?? '', promptFile, prompt: run.prompt });
   }
 
   private buildEnv(entry: HarnessEntryConfig, run: HarnessRun): NodeJS.ProcessEnv {
