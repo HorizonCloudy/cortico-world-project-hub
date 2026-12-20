@@ -97,6 +97,20 @@ describe('经验卡', () => {
     expect(() => parseCard({ id: 'x', title: 't', whenToUse: 'w', exitRule: 'e' })).toThrow();
   });
 
+  it('被可用新卡替代的旧卡不再注入,历史仍保留', async () => {
+    const old = await store.propose(base(1), 'ai');
+    await store.setEnabled(old.id, true);
+    const next = await store.propose({ ...base(2), supersedes: old.id }, 'ai');
+    await store.setEnabled(next.id, true);
+    const ids = selectCards(await store.list()).ids;
+    expect(ids).toContain(next.id);
+    expect(ids).not.toContain(old.id);
+    expect((await store.list()).some((card) => card.id === old.id)).toBe(true);
+    // 后继卡停用后，旧卡恢复可用。
+    await store.setEnabled(next.id, false);
+    expect(selectCards(await store.list()).ids).toContain(old.id);
+  });
+
   it('内容相同的卡换个标题也不重复收', async () => {
     const card = await store.propose(base(1), 'ai');
     await expect(store.propose({ ...base(1), title: '换个标题' }, 'ai')).rejects.toThrow(/内容相同/);

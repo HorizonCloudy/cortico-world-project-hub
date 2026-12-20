@@ -175,9 +175,16 @@ export function suggestRetire(card: Pick<ExperienceCard, 'helpful' | 'harmful'>)
 export function selectCards(cards: readonly ExperienceCard[], opts?: { code?: string; projectId?: string; budget?: number }): { text: string; ids: string[] } {
   const budget = opts?.budget ?? EXPERIENCE_LIMITS.injectTokenBudget;
   const now = Date.now();
+  // 替代链:后继卡本身可用时，被它取代的旧卡不再注入(旧卡仍是历史，不删除)。
+  const superseded = new Set(
+    cards
+      .filter((c) => c.supersedes && c.enabled && !suggestRetire(c) && (!c.expiresAt || Date.parse(c.expiresAt) > now))
+      .map((c) => c.supersedes!),
+  );
   const enabled = cards.filter(
     (c) =>
       c.enabled &&
+      !superseded.has(c.id) &&
       !suggestRetire(c) &&
       (!c.expiresAt || Date.parse(c.expiresAt) > now) &&
       (!opts?.projectId || c.scope === 'global' || c.scope === opts.projectId),
