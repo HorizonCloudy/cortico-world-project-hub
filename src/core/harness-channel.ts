@@ -84,6 +84,41 @@ export interface CliChannelDeps {
   secret: (name: string) => string;
 }
 
+interface OutputBuffer {
+  append(chunk: Buffer, which: 'out' | 'err'): void;
+  combined(): string;
+}
+
+/** 按字节上限攒 stdout / stderr;超出部分标为截断。 */
+function createOutputBuffer(cap: number): OutputBuffer {
+  let stdout = '';
+  let stderr = '';
+  let size = 0;
+  let truncated = false;
+  return {
+    append(chunk, which) {
+      if (size >= cap) {
+        truncated = true;
+        return;
+      }
+      const slice = chunk.subarray(0, cap - size);
+      size += slice.length;
+      if (slice.length < chunk.length) truncated = true;
+      if (which === 'out') stdout += slice.toString('utf8');
+      else stderr += slice.toString('utf8');
+    },
+    combined() {
+      return [
+        stdout ? `--- stdout ---\n${stdout}` : '',
+        stderr ? `--- stderr ---\n${stderr}` : '',
+        truncated ? `--- 输出已截断(上限 ${cap} 字节) ---` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    },
+  };
+}
+
 export class CliChannel implements HarnessChannel {
   private readonly deps: CliChannelDeps;
   private readonly children = new Map<string, ChildProcess>();
@@ -110,22 +145,7 @@ export class CliChannel implements HarnessChannel {
     // 租约 = 超时 + 宽限;即使取消逻辑失灵,到期也会被 sweep 强制终止。
     await ledger.lease(run, new Date(Date.now() + timeout + 60000).toISOString());
     const cap = effectiveMaxOutputBytes(entry, this.deps.maxOutputBytes());
-    let stdout = '';
-    let stderr = '';
-    let size = 0;
-    let truncated = false;
-    const append = (chunk: Buffer, which: 'out' | 'err'): void => {
-      if (size >= cap) {
-        truncated = true;
-        return;
-      }
-      const room = cap - size;
-      const slice = chunk.subarray(0, room);
-      size += slice.length;
-      if (slice.length < chunk.length) truncated = true;
-      if (which === 'out') stdout += slice.toString('utf8');
-      else stderr += slice.toString('utf8');
-    };
+    const buffer = createOutputBuffer(cap);
 
     const args = await this.buildArgs(run, entry);
     // 启动前的 await 期间可能已被取消/拒绝;这时不许再 spawn。
@@ -149,8 +169,8 @@ export class CliChannel implements HarnessChannel {
     let exitCode: number | null = null;
     let timedOut = false;
     let spawnError: string | undefined;
-    child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'out'));
-    child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'err'));
+    child.stdout?.on('data', (chunk: Buffer) => buffer.append(chunk, 'out'));
+    child.stderr?.on('data', (chunk: Buffer) => buffer.append(chunk, 'err'));
     child.on('error', (error) => {
       spawnError = `子进程错误:${error.message}`;
     });
@@ -173,15 +193,15 @@ export class CliChannel implements HarnessChannel {
     else child.stdin?.end();
     await closed;
 
-    const combined = [
-      stdout ? `--- stdout ---\n${stdout}` : '',
-      stderr ? `--- stderr ---\n${stderr}` : '',
-      truncated ? `--- 输出已截断(上限 ${cap} 字节) ---` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const combined = buffer.combined();
     const outputTail = combined.slice(-TAIL);
-    let outputFile: string | undefined;
+    const outputFile = await this.writeLog(run, entry, cwd, exitCode, timedOut, combined);
+    const outcome = this.outcomeOf(run, exitCode, timedOut, spawnError, timeout);
+    await ledger.finish(run, { ...outcome, outputTail, outputFile, timedOut });
+  }
+
+  /** 完整输出写进日志文件,失败不影响运行结果。 */
+  private async writeLog(run: HarnessRun, entry: HarnessEntryConfig, cwd: string, exitCode: number | null, timedOut: boolean, combined: string): Promise<string | undefined> {
     try {
       await fs.mkdir(this.deps.logDir, { recursive: true });
       const file = path.join(this.deps.logDir, `${run.id}.log`);
@@ -193,25 +213,23 @@ export class CliChannel implements HarnessChannel {
         '',
       ].join('\n');
       await fs.writeFile(file, `${header}${combined}\n`, 'utf8');
-      outputFile = file;
+      return file;
     } catch {
-      outputFile = undefined;
+      return undefined;
     }
-    const status = run.cancelRequested
-      ? 'cancelled'
-      : timedOut
-        ? 'failed'
-        : exitCode === 0
-          ? 'succeeded'
-          : 'failed';
-    const reason = timedOut
+  }
+
+  /** 终态与原因:状态先看取消,原因先看超时(与原来的判定顺序一致)。 */
+  private outcomeOf(run: HarnessRun, exitCode: number | null, timedOut: boolean, spawnError: string | undefined, timeout: number): { status: 'succeeded' | 'failed' | 'cancelled'; exitCode?: number; error?: string } {
+    const status = run.cancelRequested ? 'cancelled' : timedOut ? 'failed' : exitCode === 0 ? 'succeeded' : 'failed';
+    const error = timedOut
       ? `超时(${timeout}ms)已终止`
       : run.cancelRequested
         ? '已取消'
         : exitCode === 0
           ? undefined
           : `退出码 ${exitCode ?? 'null'}${spawnError ? `:${spawnError}` : ''}`;
-    await ledger.finish(run, { status, exitCode: exitCode ?? undefined, error: reason, outputTail, outputFile, timedOut });
+    return { status, exitCode: exitCode ?? undefined, error };
   }
 
   async cancel(run: HarnessRun): Promise<boolean> {

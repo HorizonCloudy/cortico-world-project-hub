@@ -54,18 +54,28 @@ const MAX_DEPTH = 8;
 const LIMITS = { nodes: 100, edges: 400, modules: 400, text: 8000, input: 40000, json: 1000000 };
 const MODES: Mode[] = ['normal', 'muted', 'bypass'];
 
-/** 单个节点：字段、类型、模式、模块引用与可运行时的必填项。 */
-function validateNode(n: Step, modules: Map<string, Module>, runnable: boolean): void {
-  if (!n || typeof n.id !== 'string' || !ID.test(n.id) || !kinds.includes(n.type)
-    || ![n.x, n.y].every((v) => Number.isFinite(v) && Math.abs(v) <= 100000)
-    || typeof n.value !== 'string' || n.value.length > LIMITS.text
-    || [n.proposalId, n.harnessId, n.moduleId, n.category].some((v) => v !== undefined && typeof v !== 'string')
-    || (n.mode !== undefined && !MODES.includes(n.mode))) throw new Error('节点类型、编号、坐标或参数不合法');
+/** 节点字段与类型的基本形状。 */
+function assertNodeShape(n: Step): void {
+  if (!n || typeof n.id !== 'string' || !ID.test(n.id) || !kinds.includes(n.type)) throw new Error('节点类型、编号、坐标或参数不合法');
+  if (![n.x, n.y].every((v) => Number.isFinite(v) && Math.abs(v) <= 100000)) throw new Error('节点类型、编号、坐标或参数不合法');
+  if (typeof n.value !== 'string' || n.value.length > LIMITS.text) throw new Error('节点类型、编号、坐标或参数不合法');
+  if ([n.proposalId, n.harnessId, n.moduleId, n.category].some((v) => v !== undefined && typeof v !== 'string')) throw new Error('节点类型、编号、坐标或参数不合法');
+  if (n.mode !== undefined && !MODES.includes(n.mode)) throw new Error('节点类型、编号、坐标或参数不合法');
   if (n.picks !== undefined && (!Array.isArray(n.picks) || n.picks.length > 32 || n.picks.some((p) => typeof p !== 'string'))) throw new Error(`节点 ${n.id}:选中的模块不合法`);
+}
+
+/** 节点引用的模块必须存在;可运行时还检查必填参数与 Harness。 */
+function assertNodeRefs(n: Step, modules: Map<string, Module>, runnable: boolean): void {
   if (n.type === 'module' && (!n.moduleId || !modules.has(n.moduleId))) throw new Error(`节点 ${n.id}:引用的模块不存在`);
   for (const pick of n.picks ?? []) if (!modules.has(pick)) throw new Error(`节点 ${n.id}:引用的模块不存在(${pick})`);
   if (runnable && ['document', 'task', 'proposal'].includes(n.type) && !n.value.trim()) throw new Error(`请填写节点参数: ${n.id}`);
   if (runnable && n.type === 'harness' && (!n.harnessId || n.harnessId === 'cognition')) throw new Error('请选择外部 Harness');
+}
+
+/** 单个节点：字段、类型、模式、模块引用与可运行时的必填项。 */
+function validateNode(n: Step, modules: Map<string, Module>, runnable: boolean): void {
+  assertNodeShape(n);
+  assertNodeRefs(n, modules, runnable);
 }
 
 /** 一条连线：端点存在、方向合法、不重复、拐点合法。 */

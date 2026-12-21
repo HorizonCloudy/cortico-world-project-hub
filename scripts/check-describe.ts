@@ -253,15 +253,130 @@ const print = (lines: readonly string[]): void => {
   for (const line of lines) console.error(line.startsWith('    ') ? line : `  - ${line}`);
 };
 
-async function main(): Promise<void> {
+/** 读参数:只认 --write,其他一律退出码 2。 */
+function parseArgs(): boolean | undefined {
   const args = process.argv.slice(2);
   const unknown = args.filter((arg) => arg !== WRITE_FLAG);
   if (unknown.length) {
     console.error(`${USAGE};不认识的参数:${unknown.join(' ')}`);
     process.exitCode = 2;
+    return undefined;
+  }
+  return args.includes(WRITE_FLAG);
+}
+
+/** 目标文件名以 cortico.describe 为准;本脚本不改 package.json,所以没有它时不替作者补缺省值。 */
+function resolveTarget(pkg: ExtensionPackageJson & { cortico?: Record<string, unknown> }, manifest: { describe?: string }): string | undefined {
+  if (manifest.describe !== undefined) return manifest.describe;
+  const declared = pkg.cortico?.describe;
+  fail(declared === undefined
+    ? `package.json 的 cortico 块没有 describe。加上 "describe": "${DEFAULT_DESCRIBE_FILE}"(与 files 里的那一项一致)后再跑。`
+    : `cortico.describe(${JSON.stringify(declared)})不是包内的相对 .json 路径,见上面的警告。`);
+  return undefined;
+}
+
+async function loadExported(entry: string): Promise<unknown> {
+  return import(pathToFileURL(entry).href).then(
+    (mod: { default?: unknown }) => mod.default,
+    (error: unknown) => fail(`import 入口 ${entry} 时抛错:${error instanceof Error ? error.stack ?? error.message : String(error)}`),
+  );
+}
+
+/** 在临时部署里构造一次,不调用 start();失败返回 undefined。 */
+async function buildDescribe(kind: ExtensionKind, exported: unknown, opts: BotDryMountOptions): Promise<ExtensionDescribeFile | undefined> {
+  try {
+    const describe = await exportDescribe(kind, exported, opts);
+    if (!describe) {
+      fail(MISSING_DESCRIBE[kind]);
+      return undefined;
+    }
+    return describe;
+  } catch (error) {
+    fail(`在临时部署里构造扩展时抛错:${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+/** 读已提交的 describe.json;读不出来且不是 --write 时直接失败。 */
+function readWritten(targetFile: string, write: boolean, name: string): { ok: boolean; value?: unknown } {
+  try {
+    return { ok: true, value: JSON.parse(readTextFile(targetFile)) };
+  } catch (error) {
+    const reason = existsSync(targetFile) ? `不是合法的 JSON(${error instanceof Error ? error.message : String(error)})` : '不存在';
+    if (!write) {
+      fail(`${name} ${reason}。`, `修法:在包根运行 pnpm check:describe --write(包内等价于宿主的 pnpm describe:extension <包目录>),把生成的 ${name} 与代码一起提交。`);
+      return { ok: false };
+    }
+    console.log(`${name} ${reason},重新生成。`);
+    return { ok: true, value: undefined };
+  }
+}
+
+async function syncDescribe(input: {
+  write: boolean;
+  pkgDir: string;
+  targetFile: string;
+  name: string;
+  manifest: { kind: ExtensionKind };
+  exported: unknown;
+  opts: BotDryMountOptions;
+  describe: ExtensionDescribeFile;
+}): Promise<void> {
+  const { write, pkgDir, targetFile, name, manifest, exported, opts, describe } = input;
+  const tally = `tools ${describe.tools?.length ?? 0}, events ${describe.events?.length ?? 0}, prompts ${describe.prompts?.length ?? 0}`;
+  const loaded = readWritten(targetFile, write, name);
+  if (!loaded.ok) return;
+  const written = loaded.value;
+
+  // 只有出了差异才再构造一次,用来把提示词 key 对到源文件。
+  let sources: Map<string, string> | undefined;
+  const sourceOf = (key: string): string | undefined => {
+    sources ??= promptSources(manifest.kind, exported, opts);
+    const path = sources.get(key);
+    return path === undefined ? undefined : display(pkgDir, path);
+  };
+
+  if (written !== undefined && isDeepStrictEqual(written, describe)) {
+    if (!write) {
+      console.log(`${name} 与代码一致`);
+      console.log(`  ${tally};由 cortico.describe 指向,算法同宿主的 describe:extension。`);
+    } else {
+      console.log(`${name} 与代码一致,无需写入。`);
+    }
     return;
   }
-  const write = args.includes(WRITE_FLAG);
+
+  const diff = written === undefined
+    ? { lines: [], checkoutCrlfOnly: false, crlfSources: [] as string[] }
+    : differences(describe, written, sourceOf);
+  const restore = diff.crlfSources.map((file) => `rm "${file}" && git checkout -- "${file}"`).join('; ');
+  const crlfNote = diff.crlfSources.length
+    ? `提示词源文件 ${diff.crlfSources.join('、')} 在工作区里是 CRLF。不要用 --write:它会把 CRLF 写进 ${name},到 LF 的检出上又不一致。先确认 .gitattributes 把该文件钉成 text eol=lf,再重新检出它(${restore})。`
+    : '';
+
+  if (!write) {
+    console.error(`${name} 与代码不一致,宿主的 check:extension 会因此失败。差在:`);
+    print(diff.lines);
+    return fail(diff.checkoutCrlfOnly
+      ? `修法:这不是内容改动,是检出造成的换行漂移。${crlfNote}`
+      : `修法:在包根运行 pnpm check:describe --write(包内等价于宿主的 pnpm describe:extension <包目录>),看一眼 diff,把 ${name} 与代码一起提交。${crlfNote}`);
+  }
+  if (diff.crlfSources.length) return fail(`没有写入。${crlfNote}`);
+
+  if (diff.lines.length) {
+    console.log('重新生成前的差异:');
+    for (const line of diff.lines) console.log(line.startsWith('    ') ? line : `  - ${line}`);
+  }
+  // JSON.stringify 不会输出裸换行(字符串里的换行都转义),文件按 LF 写出,尾随一个换行,同宿主脚本。
+  writeFileSync(targetFile, `${JSON.stringify(describe, null, 2)}\n`, 'utf8');
+  console.log(`已写入 ${name}(cortico.describe 指向它):${tally}。`);
+  if (!isDeepStrictEqual(JSON.parse(readTextFile(targetFile)), describe)) return fail(`写入后复核:${name} 仍与代码不一致。`);
+  console.log(`${name} 与代码一致`);
+}
+
+async function main(): Promise<void> {
+  const write = parseArgs();
+  if (write === undefined) return;
 
   const pkgDir = resolve(import.meta.dirname, '..');
   const pkg = JSON.parse(readTextFile(join(pkgDir, 'package.json'))) as ExtensionPackageJson & { cortico?: Record<string, unknown> };
@@ -271,24 +386,15 @@ async function main(): Promise<void> {
   if (!parsed.ok) return fail(parsed.reasons.map((reason) => `✗ ${reason}`).join('\n'));
   const { manifest } = parsed;
 
-  // 目标文件名以 cortico.describe 为准;本脚本不改 package.json,所以没有它时不替作者补缺省值。
-  if (manifest.describe === undefined) {
-    const declared = pkg.cortico?.describe;
-    return fail(declared === undefined
-      ? `package.json 的 cortico 块没有 describe。加上 "describe": "${DEFAULT_DESCRIBE_FILE}"(与 files 里的那一项一致)后再跑。`
-      : `cortico.describe(${JSON.stringify(declared)})不是包内的相对 .json 路径,见上面的警告。`);
-  }
-  const target = manifest.describe;
+  const target = resolveTarget(pkg, manifest);
+  if (target === undefined) return;
   const targetFile = join(pkgDir, target);
   const name = display(pkgDir, targetFile);
 
   const entry = resolveExtensionEntry(pkgDir, pkg);
   if (!existsSync(entry)) return fail(`入口 ${display(pkgDir, entry)} 不存在。`);
   registerFrameworkResolver();
-  const exported = await import(pathToFileURL(entry).href).then(
-    (mod: { default?: unknown }) => mod.default,
-    (error: unknown) => fail(`import 入口 ${display(pkgDir, entry)} 时抛错:${error instanceof Error ? error.stack ?? error.message : String(error)}`),
-  );
+  const exported = await loadExported(entry);
   if (exported === undefined) return;
   const shaped = manifest.kind === 'world' ? isWorldDefinition(exported)
     : manifest.kind === 'provider' ? isProviderModule(exported)
@@ -299,71 +405,9 @@ async function main(): Promise<void> {
   const scratchDir = mkdtempSync(join(tmpdir(), 'project-hub-describe-'));
   const opts: BotDryMountOptions = { scratchDir, packageDir: pkgDir, repoRoot: frameworkRoot(), language: 'en' };
   try {
-    let describe: ExtensionDescribeFile | null;
-    try {
-      describe = await exportDescribe(manifest.kind, exported, opts);
-    } catch (error) {
-      return fail(`在临时部署里构造扩展时抛错:${error instanceof Error ? error.stack ?? error.message : String(error)}`);
-    }
-    if (!describe) return fail(MISSING_DESCRIBE[manifest.kind]);
-    const tally = `tools ${describe.tools?.length ?? 0}, events ${describe.events?.length ?? 0}, prompts ${describe.prompts?.length ?? 0}`;
-
-    let written: unknown;
-    try {
-      written = JSON.parse(readTextFile(targetFile));
-    } catch (error) {
-      const reason = existsSync(targetFile) ? `不是合法的 JSON(${error instanceof Error ? error.message : String(error)})` : '不存在';
-      if (!write) {
-        return fail(`${name} ${reason}。`, `修法:在包根运行 pnpm check:describe --write(包内等价于宿主的 pnpm describe:extension <包目录>),把生成的 ${name} 与代码一起提交。`);
-      }
-      console.log(`${name} ${reason},重新生成。`);
-      written = undefined;
-    }
-
-    // 只有出了差异才再构造一次,用来把提示词 key 对到源文件。
-    let sources: Map<string, string> | undefined;
-    const sourceOf = (key: string): string | undefined => {
-      sources ??= promptSources(manifest.kind, exported, opts);
-      const path = sources.get(key);
-      return path === undefined ? undefined : display(pkgDir, path);
-    };
-
-    if (written !== undefined && isDeepStrictEqual(written, describe)) {
-      if (!write) {
-        console.log(`${name} 与代码一致`);
-        console.log(`  ${tally};由 cortico.describe 指向,算法同宿主的 describe:extension。`);
-      } else {
-        console.log(`${name} 与代码一致,无需写入。`);
-      }
-      return;
-    }
-
-    const diff = written === undefined
-      ? { lines: [], checkoutCrlfOnly: false, crlfSources: [] as string[] }
-      : differences(describe, written, sourceOf);
-    const restore = diff.crlfSources.map((file) => `rm "${file}" && git checkout -- "${file}"`).join('; ');
-    const crlfNote = diff.crlfSources.length
-      ? `提示词源文件 ${diff.crlfSources.join('、')} 在工作区里是 CRLF。不要用 --write:它会把 CRLF 写进 ${name},到 LF 的检出上又不一致。先确认 .gitattributes 把该文件钉成 text eol=lf,再重新检出它(${restore})。`
-      : '';
-
-    if (!write) {
-      console.error(`${name} 与代码不一致,宿主的 check:extension 会因此失败。差在:`);
-      print(diff.lines);
-      return fail(diff.checkoutCrlfOnly
-        ? `修法:这不是内容改动,是检出造成的换行漂移。${crlfNote}`
-        : `修法:在包根运行 pnpm check:describe --write(包内等价于宿主的 pnpm describe:extension <包目录>),看一眼 diff,把 ${name} 与代码一起提交。${crlfNote}`);
-    }
-    if (diff.crlfSources.length) return fail(`没有写入。${crlfNote}`);
-
-    if (diff.lines.length) {
-      console.log('重新生成前的差异:');
-      for (const line of diff.lines) console.log(line.startsWith('    ') ? line : `  - ${line}`);
-    }
-    // JSON.stringify 不会输出裸换行(字符串里的换行都转义),文件按 LF 写出,尾随一个换行,同宿主脚本。
-    writeFileSync(targetFile, `${JSON.stringify(describe, null, 2)}\n`, 'utf8');
-    console.log(`已写入 ${name}(cortico.describe 指向它):${tally}。`);
-    if (!isDeepStrictEqual(JSON.parse(readTextFile(targetFile)), describe)) return fail(`写入后复核:${name} 仍与代码不一致。`);
-    console.log(`${name} 与代码一致`);
+    const describe = await buildDescribe(manifest.kind, exported, opts);
+    if (!describe) return;
+    await syncDescribe({ write, pkgDir, targetFile, name, manifest, exported, opts, describe });
   } finally {
     rmSync(scratchDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

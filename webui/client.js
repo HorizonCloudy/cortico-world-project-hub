@@ -747,13 +747,17 @@ function statusLabel(t, kind, value) {
   return (group && group[value]) || String(value ?? '');
 }
 
+/** 状态 → 徽章色调;没列出的状态一律 neutral。 */
+const TONE_BY_KIND = {
+  project: { active: 'accent', paused: 'warn', done: 'accent' },
+  step: { done: 'accent', doing: 'accent', blocked: 'warn' },
+  todo: { done: 'accent', doing: 'accent', blocked: 'warn', review: 'warn' },
+  proposal: { approved: 'accent', rejected: 'danger', review: 'warn' },
+  run: { succeeded: 'accent', approved: 'accent', failed: 'danger', denied: 'danger', 'pending-approval': 'warn', running: 'warn' },
+};
+
 function toneFor(kind, value) {
-  if (kind === 'project') return value === 'active' ? 'accent' : value === 'paused' ? 'warn' : value === 'done' ? 'accent' : 'neutral';
-  if (kind === 'step') return value === 'done' ? 'accent' : value === 'doing' ? 'accent' : value === 'blocked' ? 'warn' : 'neutral';
-  if (kind === 'todo') return value === 'done' ? 'accent' : value === 'doing' ? 'accent' : value === 'blocked' || value === 'review' ? 'warn' : 'neutral';
-  if (kind === 'proposal') return value === 'approved' ? 'accent' : value === 'rejected' ? 'danger' : value === 'review' ? 'warn' : 'neutral';
-  if (kind === 'run') return value === 'succeeded' || value === 'approved' ? 'accent' : value === 'failed' || value === 'denied' ? 'danger' : value === 'pending-approval' || value === 'running' ? 'warn' : 'neutral';
-  return 'neutral';
+  return (TONE_BY_KIND[kind] && TONE_BY_KIND[kind][value]) || 'neutral';
 }
 
 function badge(ui, text, tone) {
@@ -2375,6 +2379,29 @@ function mountProject(ctx) {
     const all = step ? (project.todos || []).filter((x) => x.stepId === step.id) : [];
     const doing = all.filter((x) => x.status === 'doing').length;
     const todo = all.filter((x) => x.status === 'todo').length;
+    card.append(tasksHead(step, doing, todo));
+
+    const list = h(ui, 'div', 'ph-tasklist');
+    if (!step) {
+      list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', t.noSteps));
+    } else {
+      const doneItems = all.filter((x) => x.status === 'done');
+      const visible = visibleTasks(all);
+      if (!visible.length) list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', filter === 'all' ? t.emptyStepTasks : t.emptyFilterTasks));
+      for (const task of visible) list.append(taskRow(task));
+      if (filter === 'all' && doneItems.length) {
+        const toggle = h(ui, 'button', 'ph-done-toggle');
+        toggle.type = 'button';
+        toggle.addEventListener('click', () => { showDone = !showDone; render(); });
+        toggle.append(h(ui, 'span', null, showDone ? '▾' : '▸'), h(ui, 'span', 'ph-done-toggle__title', showDone ? t.doneExpanded : t.doneCollapsed(doneItems.length)), h(ui, 'span', 'ph-done-toggle__text', clip(doneItems[0].title, 28)));
+        list.append(toggle);
+      }
+    }
+    card.append(list, tasksAddRow());
+    return card;
+  }
+
+  function tasksHead(step, doing, todo) {
     const head = h(ui, 'div', 'ph-card__head');
     const left = h(ui, 'div', 'ph-card__title');
     left.append(h(ui, 'span', null, t.tasksTitle));
@@ -2384,58 +2411,48 @@ function mountProject(ctx) {
     const filterOptions = ['all', 'todo', 'doing', 'blocked', 'review', 'done'].map((v) => ({ value: v, label: v === 'all' ? t.filterAll : statusLabel(t, 'todo', v) }));
     right.append(selectInput(ui, filterOptions, filter, 'ph-select--sm', (value) => { filter = value; showDone = value === 'done'; render(); }));
     append(head, left, right);
-    card.append(head);
+    return head;
+  }
 
-    const list = h(ui, 'div', 'ph-tasklist');
-    if (!step) {
-      list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', t.noSteps));
+  /** 当前筛选下的任务列表:'all' 时已完成默认折叠。 */
+  function visibleTasks(all) {
+    if (filter === 'all') return showDone ? all : all.filter((x) => x.status !== 'done');
+    return all.filter((x) => x.status === filter);
+  }
+
+  function taskRow(task) {
+    const row = h(ui, 'div', `ph-task ${task.status === 'doing' ? 'is-doing' : ''}`.trim());
+    const check = h(ui, 'button', `ph-check ${task.status === 'done' ? 'is-done' : task.status === 'doing' ? 'is-doing' : ''}`.trim(), '');
+    if (task.status === 'done') check.append(icon(ui, 'check'));
+    else if (task.status === 'doing') check.append(h(ui, 'span', 'ph-check__square', ''));
+    check.type = 'button';
+    check.addEventListener('click', async () => {
+      if (task.status === 'done') return;
+      const res = await call(ctx, t, 'completeTodo', [project.id, task.id]);
+      if (res === undefined) return;
+      toast(ctx, t.taskCompletedToast, 'plain');
+      await loadProject();
+    });
+    const txt = h(ui, 'div', 'ph-task__text');
+    txt.append(h(ui, 'div', 'ph-task__title', task.title));
+    txt.append(h(ui, 'div', 'ph-task__meta', t.taskMeta(actorLabel(t, task.source), statusLabel(t, 'priority', task.priority))));
+    row.append(check, txt);
+    if (task.status === 'done') {
+      row.append(badge(ui, statusLabel(t, 'todo', 'done'), 'accent'));
+    } else if (task.status === 'doing') {
+      row.append(badge(ui, statusLabel(t, 'todo', 'doing'), 'accent'));
     } else {
-      const doneItems = all.filter((x) => x.status === 'done');
-      let visible = all;
-      if (filter === 'all') visible = showDone ? all : all.filter((x) => x.status !== 'done');
-      else visible = all.filter((x) => x.status === filter);
-      if (!visible.length) list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', filter === 'all' ? t.emptyStepTasks : t.emptyFilterTasks));
-      for (const task of visible) {
-        const row = h(ui, 'div', `ph-task ${task.status === 'doing' ? 'is-doing' : ''}`.trim());
-        const check = h(ui, 'button', `ph-check ${task.status === 'done' ? 'is-done' : task.status === 'doing' ? 'is-doing' : ''}`.trim(), '');
-        if (task.status === 'done') check.append(icon(ui, 'check'));
-        else if (task.status === 'doing') check.append(h(ui, 'span', 'ph-check__square', ''));
-        check.type = 'button';
-        check.addEventListener('click', async () => {
-          if (task.status === 'done') return;
-          const res = await call(ctx, t, 'completeTodo', [project.id, task.id]);
-          if (res === undefined) return;
-          toast(ctx, t.taskCompletedToast, 'plain');
-          await loadProject();
-        });
-        const txt = h(ui, 'div', 'ph-task__text');
-        txt.append(h(ui, 'div', 'ph-task__title', task.title));
-        txt.append(h(ui, 'div', 'ph-task__meta', t.taskMeta(actorLabel(t, task.source), statusLabel(t, 'priority', task.priority))));
-        row.append(check, txt);
-        if (task.status === 'done') {
-          row.append(badge(ui, statusLabel(t, 'todo', 'done'), 'accent'));
-        } else if (task.status === 'doing') {
-          row.append(badge(ui, statusLabel(t, 'todo', 'doing'), 'accent'));
-        } else {
-          const start = iconButton(ctx, 'play', t.startTask, 'ph-btn ph-btn--outline ph-btn--sm', async () => {
-            const res = await call(ctx, t, 'updateTodo', [project.id, task.id, { status: 'doing' }]);
-            if (res === undefined) return;
-            await loadProject();
-          });
-          row.append(start);
-        }
-        list.append(row);
-      }
-      if (filter === 'all' && doneItems.length) {
-        const toggle = h(ui, 'button', 'ph-done-toggle');
-        toggle.type = 'button';
-        toggle.addEventListener('click', () => { showDone = !showDone; render(); });
-        toggle.append(h(ui, 'span', null, showDone ? '▾' : '▸'), h(ui, 'span', 'ph-done-toggle__title', showDone ? t.doneExpanded : t.doneCollapsed(doneItems.length)), h(ui, 'span', 'ph-done-toggle__text', clip(doneItems[0].title, 28)));
-        list.append(toggle);
-      }
+      const start = iconButton(ctx, 'play', t.startTask, 'ph-btn ph-btn--outline ph-btn--sm', async () => {
+        const res = await call(ctx, t, 'updateTodo', [project.id, task.id, { status: 'doing' }]);
+        if (res === undefined) return;
+        await loadProject();
+      });
+      row.append(start);
     }
-    card.append(list);
+    return row;
+  }
 
+  function tasksAddRow() {
     const addRow = h(ui, 'div', 'ph-addtask');
     addRow.append(icon(ui, 'plus', 'ph-addtask__plus'));
     const addInput = textInput(ui, '', t.addTodoPh, 'ph-input--bare ph-grow');
@@ -2449,8 +2466,7 @@ function mountProject(ctx) {
     };
     addInput.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void doAdd(); });
     addRow.append(addInput, priority, button(ctx, t.add, 'ph-btn ph-btn--ghost ph-btn--sm', doAdd));
-    card.append(addRow);
-    return card;
+    return addRow;
   }
 
   function activityCard() {
@@ -4038,65 +4054,72 @@ function mountBlueprint(ctx) {
   function renderInspector() {
     side.replaceChildren();
     side.append(h(ui, 'h3', 'ph-bp__side-title', L('属性', 'Properties')));
-    if (!selected) {
-      side.append(h(ui, 'p', 'ph-placeholder', L('点选节点或连线查看与编辑属性。', 'Select a node or a link to edit it.')));
-      const codeHost = h(ui, 'div', 'ph-bp__codehost');
-      const showJson = (title, value) => {
-        codeHost.replaceChildren();
-        const box = h(ui, 'div', 'ph-bp__code');
-        const head = h(ui, 'div', 'ph-bp__code-head');
-        const body = h(ui, 'pre', 'ph-bp__code-body', JSON.stringify(value, null, 2));
-        head.append(
-          h(ui, 'span', 'ph-bp__code-title', title),
-          button(ctx, L('复制', 'Copy'), 'ph-btn ph-btn--ghost ph-btn--sm', () => copyText(body.textContent || '')),
-          button(ctx, '×', 'ph-btn ph-btn--ghost ph-btn--sm', () => codeHost.replaceChildren()),
-        );
-        box.append(head, body);
-        codeHost.append(box);
-      };
-      const openImport = () => {
-        const m = openModal(ctx, L('导入蓝图', 'Import blueprint'), {});
-        const area = h(ui, 'textarea', 'ph-textarea ph-bp__import');
-        area.rows = 10;
-        area.setAttribute('aria-label', L('工作流 JSON', 'Workflow JSON'));
-        area.placeholder = L('粘贴工作流 JSON,或选择文件…', 'Paste workflow JSON, or choose a file…');
-        const file = h(ui, 'input');
-        file.type = 'file';
-        file.accept = '.json,application/json';
-        file.hidden = true;
-        file.addEventListener('change', () => {
-          const chosen = file.files && file.files[0];
-          if (!chosen) return;
-          const reader = new FileReader();
-          reader.onload = () => { area.value = String(reader.result || ''); };
-          reader.readAsText(chosen);
-          file.value = '';
-        });
-        m.body.append(area);
-        const fileRow = h(ui, 'div', 'ph-bp__filerow');
-        fileRow.append(button(ctx, L('选择文件…', 'Choose file…'), 'ph-btn ph-btn--outline ph-btn--sm', () => file.click()), file);
-        m.body.append(fileRow);
-        m.foot.append(modalActions(ui,
-          button(ctx, L('应用(导入)', 'Apply (import)'), 'ph-btn ph-btn--primary', () => { const text = area.value; m.close(); importGraph(text); }),
-          cancelButton(ctx, m, { cancel: L('取消', 'Cancel') }),
-        ));
-      };
-      const row = h(ui, 'div', 'ph-bp__jsonbar');
-      row.append(
-        button(ctx, L('工作流 JSON', 'Workflow JSON'), 'ph-btn ph-btn--outline ph-btn--sm', () => showJson(L('工作流 JSON', 'Workflow JSON'), { revision: graph.revision, nodes: graph.nodes, edges: graph.edges })),
-        button(ctx, L('执行顺序', 'Execution order'), 'ph-btn ph-btn--outline ph-btn--sm', () => showJson(L('执行顺序', 'Execution order'), executionOrder())),
-        button(ctx, L('导入…', 'Import…'), 'ph-btn ph-btn--outline ph-btn--sm', openImport),
-      );
-      side.append(row, codeHost, renderModuleLibrary());
-      return;
-    }
-    if (selected.kind === 'edge') {
-      side.append(h(ui, 'div', 'ph-mono ph-bp__tiny', selected.id.replace('->', ' → ')));
-      side.append(button(ctx, L('删除连线', 'Delete link'), 'ph-btn ph-btn--sm ph-btn--danger', () => deleteEdge(selected.id)));
-      return;
-    }
+    if (!selected) { renderEmptyInspector(); return; }
+    if (selected.kind === 'edge') { renderEdgeInspector(); return; }
     const node = byId(selected.id);
     if (!node) { selected = null; renderInspector(); return; }
+    renderNodeInspector(node);
+  }
+
+  /** 没选中时:JSON 工具(单窗口)与模块库。 */
+  function renderEmptyInspector() {
+    side.append(h(ui, 'p', 'ph-placeholder', L('点选节点或连线查看与编辑属性。', 'Select a node or a link to edit it.')));
+    const codeHost = h(ui, 'div', 'ph-bp__codehost');
+    const showJson = (title, value) => {
+      codeHost.replaceChildren();
+      const box = h(ui, 'div', 'ph-bp__code');
+      const head = h(ui, 'div', 'ph-bp__code-head');
+      const body = h(ui, 'pre', 'ph-bp__code-body', JSON.stringify(value, null, 2));
+      head.append(
+        h(ui, 'span', 'ph-bp__code-title', title),
+        button(ctx, L('复制', 'Copy'), 'ph-btn ph-btn--ghost ph-btn--sm', () => copyText(body.textContent || '')),
+        button(ctx, '×', 'ph-btn ph-btn--ghost ph-btn--sm', () => codeHost.replaceChildren()),
+      );
+      box.append(head, body);
+      codeHost.append(box);
+    };
+    const openImport = () => {
+      const m = openModal(ctx, L('导入蓝图', 'Import blueprint'), {});
+      const area = h(ui, 'textarea', 'ph-textarea ph-bp__import');
+      area.rows = 10;
+      area.setAttribute('aria-label', L('工作流 JSON', 'Workflow JSON'));
+      area.placeholder = L('粘贴工作流 JSON,或选择文件…', 'Paste workflow JSON, or choose a file…');
+      const file = h(ui, 'input');
+      file.type = 'file';
+      file.accept = '.json,application/json';
+      file.hidden = true;
+      file.addEventListener('change', () => {
+        const chosen = file.files && file.files[0];
+        if (!chosen) return;
+        const reader = new FileReader();
+        reader.onload = () => { area.value = String(reader.result || ''); };
+        reader.readAsText(chosen);
+        file.value = '';
+      });
+      m.body.append(area);
+      const fileRow = h(ui, 'div', 'ph-bp__filerow');
+      fileRow.append(button(ctx, L('选择文件…', 'Choose file…'), 'ph-btn ph-btn--outline ph-btn--sm', () => file.click()), file);
+      m.body.append(fileRow);
+      m.foot.append(modalActions(ui,
+        button(ctx, L('应用(导入)', 'Apply (import)'), 'ph-btn ph-btn--primary', () => { const text = area.value; m.close(); importGraph(text); }),
+        cancelButton(ctx, m, { cancel: L('取消', 'Cancel') }),
+      ));
+    };
+    const row = h(ui, 'div', 'ph-bp__jsonbar');
+    row.append(
+      button(ctx, L('工作流 JSON', 'Workflow JSON'), 'ph-btn ph-btn--outline ph-btn--sm', () => showJson(L('工作流 JSON', 'Workflow JSON'), { revision: graph.revision, nodes: graph.nodes, edges: graph.edges })),
+      button(ctx, L('执行顺序', 'Execution order'), 'ph-btn ph-btn--outline ph-btn--sm', () => showJson(L('执行顺序', 'Execution order'), executionOrder())),
+      button(ctx, L('导入…', 'Import…'), 'ph-btn ph-btn--outline ph-btn--sm', openImport),
+    );
+    side.append(row, codeHost, renderModuleLibrary());
+  }
+
+  function renderEdgeInspector() {
+    side.append(h(ui, 'div', 'ph-mono ph-bp__tiny', selected.id.replace('->', ' → ')));
+    side.append(button(ctx, L('删除连线', 'Delete link'), 'ph-btn ph-btn--sm ph-btn--danger', () => deleteEdge(selected.id)));
+  }
+
+  function renderNodeInspector(node) {
     const typeSelect = selectInput(ui, BP_KINDS.map((kind) => ({ value: kind, label: kindLabel(kind) })), node.type, '', (value) => {
       node.type = value;
       if (value === 'harness' && !node.harnessId && choices.harnesses[0]) node.harnessId = choices.harnesses[0].id;
@@ -4126,39 +4149,16 @@ function mountBlueprint(ctx) {
       render();
     });
     side.append(field(ui, L('模式', 'Mode'), modeSelect));
-    if (node.type === 'skill') {
-      const category = textInput(ui, node.category || '', L('分类,例如:测试、审查', 'Category, e.g. test, review'), '');
-      category.addEventListener('input', () => { node.category = category.value; dirty = true; });
-      const picksWrap = h(ui, 'div', 'ph-bp__picks');
-      const paintPicks = () => {
-        picksWrap.replaceChildren();
-        const list = node.picks || [];
-        if (!list.length) picksWrap.append(h(ui, 'span', 'ph-placeholder', L('还没有选模块', 'No modules picked')));
-        list.forEach((pick, index) => {
-          const module = (graph.modules || []).find((item) => item.id === pick);
-          const chip = h(ui, 'span', 'ph-bp__pick', `${index + 1}. ${module ? module.name : pick}`);
-          const clear = h(ui, 'button', 'ph-bp__pickx', '×');
-          clear.type = 'button';
-          clear.setAttribute('aria-label', L('移除', 'Remove'));
-          clear.addEventListener('click', () => {
-            node.picks = (node.picks || []).filter((item) => item !== pick);
-            dirty = true;
-            paintPicks();
-          });
-          chip.append(clear);
-          picksWrap.append(chip);
-        });
-      };
-      const picker = selectInput(ui, [{ value: '', label: L('加入模块…', 'Add a module…') }, ...(graph.modules || []).map((module) => ({ value: module.id, label: `${module.name}(${module.version})` }))], '', '', (value) => {
-        if (!value) return;
-        node.picks = [...(node.picks || []), value];
-        dirty = true;
-        paintPicks();
-        picker.value = '';
-      });
-      paintPicks();
-      side.append(field(ui, L('分类', 'Category'), category), field(ui, L('模板(按加入顺序拼接)', 'Templates (joined in order)'), picksWrap), picker);
-    }
+    renderKindFields(node);
+    side.append(button(ctx, L('把该节点及其下游构建成模块', 'Build this node and its downstream into a module'), 'ph-btn ph-btn--outline ph-btn--sm', () => buildModuleFromSelection()));
+    const pos = h(ui, 'div', 'ph-bp__kv');
+    pos.append(h(ui, 'span', null, L('位置', 'Position')), h(ui, 'span', 'ph-mono', `${Math.round(node.x)}, ${Math.round(node.y)}`));
+    side.append(pos, button(ctx, L('删除节点', 'Delete node'), 'ph-btn ph-btn--sm ph-btn--danger', () => deleteNode(node.id)));
+  }
+
+  /** 每种节点类型多出来的属性字段。 */
+  function renderKindFields(node) {
+    if (node.type === 'skill') renderSkillField(node);
     if (node.type === 'module') {
       const options = [
         { value: '', label: (graph.modules || []).length ? L('选择模块…', 'Pick a module…') : L('还没有模块', 'No modules yet') },
@@ -4176,7 +4176,6 @@ function mountBlueprint(ctx) {
     if (node.type === 'gate') {
       side.append(h(ui, 'p', 'ph-placeholder', L('运行到这里会暂停,等你在运行栏点「批准并继续」。', 'The run pauses here until you press Approve in the run strip below.')));
     }
-    side.append(button(ctx, L('把该节点及其下游构建成模块', 'Build this node and its downstream into a module'), 'ph-btn ph-btn--outline ph-btn--sm', () => buildModuleFromSelection()));
     if (node.type === 'harness') {
       const options = choices.harnesses.length ? choices.harnesses.map((item) => ({ value: item.id, label: item.label })) : [{ value: '', label: L('还没有登记 Harness', 'No harness registered') }];
       side.append(field(ui, 'Harness', selectInput(ui, options, node.harnessId || '', '', (value) => { node.harnessId = value || undefined; dirty = true; render(); })));
@@ -4185,9 +4184,40 @@ function mountBlueprint(ctx) {
       const options = [{ value: '', label: L('(不关联)', '(none)') }, ...choices.proposals.map((item) => ({ value: item.id, label: item.title }))];
       side.append(field(ui, L('关联提案(可选)', 'Linked proposal (optional)'), selectInput(ui, options, node.proposalId || '', '', (value) => { node.proposalId = value || undefined; dirty = true; })));
     }
-    const pos = h(ui, 'div', 'ph-bp__kv');
-    pos.append(h(ui, 'span', null, L('位置', 'Position')), h(ui, 'span', 'ph-mono', `${Math.round(node.x)}, ${Math.round(node.y)}`));
-    side.append(pos, button(ctx, L('删除节点', 'Delete node'), 'ph-btn ph-btn--sm ph-btn--danger', () => deleteNode(node.id)));
+  }
+
+  function renderSkillField(node) {
+    const category = textInput(ui, node.category || '', L('分类,例如:测试、审查', 'Category, e.g. test, review'), '');
+    category.addEventListener('input', () => { node.category = category.value; dirty = true; });
+    const picksWrap = h(ui, 'div', 'ph-bp__picks');
+    const paintPicks = () => {
+      picksWrap.replaceChildren();
+      const list = node.picks || [];
+      if (!list.length) picksWrap.append(h(ui, 'span', 'ph-placeholder', L('还没有选模块', 'No modules picked')));
+      list.forEach((pick, index) => {
+        const module = (graph.modules || []).find((item) => item.id === pick);
+        const chip = h(ui, 'span', 'ph-bp__pick', `${index + 1}. ${module ? module.name : pick}`);
+        const clear = h(ui, 'button', 'ph-bp__pickx', '×');
+        clear.type = 'button';
+        clear.setAttribute('aria-label', L('移除', 'Remove'));
+        clear.addEventListener('click', () => {
+          node.picks = (node.picks || []).filter((item) => item !== pick);
+          dirty = true;
+          paintPicks();
+        });
+        chip.append(clear);
+        picksWrap.append(chip);
+      });
+    };
+    const picker = selectInput(ui, [{ value: '', label: L('加入模块…', 'Add a module…') }, ...(graph.modules || []).map((module) => ({ value: module.id, label: `${module.name}(${module.version})` }))], '', '', (value) => {
+      if (!value) return;
+      node.picks = [...(node.picks || []), value];
+      dirty = true;
+      paintPicks();
+      picker.value = '';
+    });
+    paintPicks();
+    side.append(field(ui, L('分类', 'Category'), category), field(ui, L('模板(按加入顺序拼接)', 'Templates (joined in order)'), picksWrap), picker);
   }
 
   // ---- 模块库与自构建 ----

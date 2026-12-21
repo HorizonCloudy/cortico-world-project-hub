@@ -393,6 +393,36 @@ export class Sandbox {
     return out;
   }
 
+  /** 读一个可搜索的文件;超限、二进制、非 UTF-8 或读失败返回 null。 */
+  private async readSearchable(abs: string): Promise<string | null> {
+    try {
+      const st = await fs.stat(abs);
+      if (st.size > this.maxFileBytes) return null;
+      const buf = await fs.readFile(abs);
+      if (buf.includes(0)) return null;
+      return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 在文本里逐行找 needle;打满 maxMatches 时返回 true(表示已截断)。 */
+  private collectMatches(
+    rel: string,
+    text: string,
+    needle: string,
+    matches: Array<{ path: string; line: number; text: string }>,
+    maxMatches: number,
+  ): boolean {
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!lines[i]!.includes(needle)) continue;
+      matches.push({ path: rel, line: i + 1, text: lines[i]!.slice(0, 400) });
+      if (matches.length >= maxMatches) return true;
+    }
+    return false;
+  }
+
   /**
    * 在项目根内按行搜索文本;跳过拒止路径、二进制与非 UTF-8 文件。
    * 拒止判断用的是规范名:根与起始目录都经 canonicalPath 取过,目录链上每一步的 readdir 给的
@@ -441,27 +471,12 @@ export class Sandbox {
           break;
         }
         scanned += 1;
-        let text: string;
-        try {
-          const st = await fs.stat(abs);
-          if (st.size > this.maxFileBytes) continue;
-          const buf = await fs.readFile(abs);
-          if (buf.includes(0)) continue;
-          text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-        } catch {
-          continue;
+        const text = await this.readSearchable(abs);
+        if (text === null) continue;
+        if (this.collectMatches(rel, text, needle, matches, maxMatches)) {
+          truncated = true;
+          break;
         }
-        const lines = text.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i += 1) {
-          if (lines[i]!.includes(needle)) {
-            matches.push({ path: rel, line: i + 1, text: lines[i]!.slice(0, 400) });
-            if (matches.length >= maxMatches) {
-              truncated = true;
-              break;
-            }
-          }
-        }
-        if (truncated) break;
       }
       if (truncated) break;
     }
