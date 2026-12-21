@@ -112,6 +112,10 @@ pnpm check:extension <本包目录>
 - **Node-RED**:画布交互的参照(动作注册表、空白处快速添加、摘线重连、删除并重接)。
 - **Tina Foundation**(rtmhjx/tina-foundation):`EVOLUTION.md` 的记忆冰山分层(L0 事实 / L1 经验 / L2 画布)。
 - **自我进化 World**(rtmhjx/cortico-world-self-evolution):经验卡的数据结构与账本纪律是参照;本扩展刻意不采用它无沙箱的权限模型。
+- **Harness²**(Google Cloud AI Research 与 Northwestern,arXiv 2610.14224):「把 Harness 本身当作可编辑对象」与「提议 → 探针 → 合成」的循环，是进化纪律的参照;本扩展不放开 Agent 自行改写 Harness。
+- **EvoMap**(evomap.ai,GEP 协议):内容寻址的进化资产思路，是经验卡内容摘要的参照。
+- **记忆系统调研**:mem0、Hindsight、Graphiti / Zep、Letta / MemGPT、Cognee 等:经验卡的分层、替代链、时间语义与检索设计的参照。
+- **Ollama**:可选的本地嵌入服务(向量检索的默认后端);本包不包含它。
 - **DeepSeek Harness / dsh**:可选的被委派 Agent Harness;本包不包含它。
 - 蓝图模块库的用法参考了 mattpocock/skills、pstack、agency-agents、workflow-forge、addyosmani/agent-skills、superpowers 等技能生态;这些技能的内容不随本包分发，由使用者按需通过 zip 技能包导入。
 - Claude Code、Codex CLI、Gemini CLI、OpenCode、GitHub Copilot CLI 等:自动搜索名单里认识的外部 Agent CLI，只按命令名查找，不捆绑、不修改。
