@@ -2089,7 +2089,33 @@ function mountProject(ctx) {
     const prediction = !isNew
       ? textArea(ui, proposal.prediction || '', L('预测(通过前必填):会发生什么、用什么指标判断', 'Prediction (required before approval): what happens, which metric'), '', 3)
       : null;
-    if (prediction) m.body.append(field(ui, L('预测', 'Prediction'), prediction));
+    if (prediction) {
+      // 预测示例按场景写全:区分阻断条件、硬截止和可选反馈,拿不到的证据就写「未验证」。
+      const example = L(
+        '预期:<会发生什么>\n指标:<用什么数字判断>\n证据:<去哪看>\n阻断 / 硬截止:<不可选项>\n可选反馈:<只作参考,拿不到也不影响>\n未验证:<暂时拿不到的证据>',
+        'Expect: <what will happen>\nMetric: <the number that shows it>\nEvidence: <where to look>\nBlocking / hard deadline: <what cannot be skipped>\nOptional feedback: <nice to have>\nUnverified: <evidence not available yet>',
+      );
+      prediction.placeholder = example;
+      const fillExample = button(ctx, L('填入预测示例', 'Fill a prediction example'), 'ph-btn ph-btn--ghost ph-btn--sm', () => {
+        if (!prediction.value.trim()) prediction.value = example;
+      });
+      m.body.append(field(ui, L('预测', 'Prediction'), prediction), fillExample);
+    }
+    if (proposal && proposal.review) {
+      const reviewBox = h(ui, 'div', 'ph-decisions');
+      reviewBox.append(h(ui, 'div', 'ph-micro', L('独立评审(仅供参考,不替你做决定)', 'Independent review (for reference; not a decision)')));
+      reviewBox.append(h(ui, 'pre', 'ph-pre ph-pre--wrap', proposal.review));
+      m.body.append(reviewBox);
+    }
+    if (!isNew) {
+      m.body.append(button(ctx, L('请 AI 独立评审', 'Ask the AI for an independent review'), 'ph-btn ph-btn--outline', async () => {
+        const res = await call(ctx, t, 'reviewProposal', [project.id, proposal.id]);
+        if (res === undefined) return;
+        toast(ctx, L('已生成独立评审', 'Independent review ready'), 'plain');
+        closeModal();
+        await loadProject();
+      }));
+    }
     if (proposal && proposal.decisions && proposal.decisions.length) {
       const decisions = h(ui, 'div', 'ph-decisions');
       decisions.append(h(ui, 'div', 'ph-micro', L('审批决定', 'Approval decisions')));
@@ -2160,6 +2186,44 @@ function mountProject(ctx) {
         verdictRow.append(button(ctx, verdict, verdict === 'pass' ? 'ph-btn ph-btn--primary' : 'ph-btn ph-btn--outline', () => decideVerdict(verdict)));
       }
       m.body.append(verdictRow);
+    }
+    if (proposal && (proposal.status === 'approved' || proposal.status === 'rejected')) {
+      // 修订链双向可见:新稿能回看旧稿，旧稿能定位新稿。
+      if (proposal.revisionOf) {
+        const origin = (project.proposals || []).find((item) => item.id === proposal.revisionOf);
+        const line = h(ui, 'div', 'ph-decision__note');
+        line.append(h(ui, 'span', null, L(`修订自提案:${proposal.revisionOf}`, `Revision of proposal: ${proposal.revisionOf}`)));
+        if (origin) line.append(button(ctx, L('查看旧稿', 'View the original'), 'ph-btn ph-btn--ghost ph-btn--sm', () => openProposalModal(origin)));
+        m.body.append(line);
+      }
+      // 决定之后由谁继续:默认等用户，也可以明确交给 AI(同一决定只会接续一次)。
+      const handover = h(ui, 'div', 'ph-stack');
+      handover.append(h(ui, 'div', 'ph-decision__note', L('下一步由你决定:默认等待你的指示;也可以交给 AI 继续。', 'The next step is yours: it waits for you by default, or you can hand it to the AI.')));
+      handover.append(button(ctx, L('交给 AI 继续', 'Hand over to the AI'), 'ph-btn ph-btn--outline', async () => {
+        const res = await call(ctx, t, 'continueProposal', [project.id, proposal.id]);
+        if (res === undefined) return;
+        toast(ctx, res.started ? L('已通知 AI 继续', 'The AI has been asked to continue') : L('这次决定已经请求过接续', 'Continuation was already requested for this decision'), 'plain');
+      }));
+      handover.append(button(ctx, L('基于此稿重提修订', 'Resubmit as a revision'), 'ph-btn ph-btn--outline', async () => {
+        const created = await call(ctx, t, 'addProposal', [project.id, proposal.title, proposal.body || '', proposal.id]);
+        if (created === undefined) return;
+        const revision = (created.proposals || [])[created.proposals.length - 1];
+        if (!revision) return;
+        const res = await call(ctx, t, 'updateProposal', [project.id, revision.id, { status: 'review', prediction: proposal.prediction }]);
+        if (res === undefined) return;
+        toast(ctx, L('已创建修订稿并提交评审', 'Revision created and submitted for review'), 'plain');
+        closeModal();
+        await loadProject();
+      }));
+      m.body.append(handover);
+    } else if (proposal) {
+      const successor = (project.proposals || []).find((item) => item.revisionOf === proposal.id);
+      if (successor) {
+        const line = h(ui, 'div', 'ph-decision__note');
+        line.append(h(ui, 'span', null, L(`已有修订稿:${successor.id}`, `Revised by: ${successor.id}`)));
+        line.append(button(ctx, L('查看修订稿', 'View the revision'), 'ph-btn ph-btn--ghost ph-btn--sm', () => openProposalModal(successor)));
+        m.body.append(line);
+      }
     }
     m.foot.append(modalActions(ui,
       button(ctx, t.reject, 'ph-btn ph-btn--outline', () => decide('rejected')),
@@ -2410,6 +2474,20 @@ function mountProject(ctx) {
     const doing = all.filter((x) => x.status === 'doing').length;
     const todo = all.filter((x) => x.status === 'todo').length;
     card.append(tasksHead(step, doing, todo));
+    // 最后一项完成后给下一步提示:是否把步骤也标成完成。
+    if (step && all.length > 0 && all.every((x) => x.status === 'done') && step.status !== 'done') {
+      const note = h(ui, 'div', 'ph-modebanner ph-banner--warn');
+      note.append(
+        icon(ui, 'info', 'ph-modebanner__icon'),
+        h(ui, 'span', 'ph-modebanner__text', L('这一步的任务都完成了。要把步骤标记为完成吗?', 'All tasks in this step are done. Mark the step as done?')),
+        button(ctx, L('完成步骤', 'Complete step'), 'ph-btn ph-btn--primary ph-btn--sm', async () => {
+          const res = await call(ctx, t, 'updateStep', [project.id, step.id, { status: 'done' }]);
+          if (res === undefined) return;
+          await loadProject();
+        }),
+      );
+      card.append(note);
+    }
 
     const list = h(ui, 'div', 'ph-tasklist');
     if (!step) {
@@ -2468,7 +2546,9 @@ function mountProject(ctx) {
     const txt = h(ui, 'div', 'ph-task__text');
     txt.append(h(ui, 'div', 'ph-task__title', task.title));
     txt.append(h(ui, 'div', 'ph-task__meta', t.taskMeta(actorLabel(t, task.source), statusLabel(t, 'priority', task.priority))));
+    if (task.detail) txt.append(h(ui, 'div', 'ph-task__meta', clip(task.detail, 80)));
     row.append(check, txt);
+    row.append(button(ctx, L('编辑', 'Edit'), 'ph-link ph-link--quiet', () => openTaskEdit(task)));
     if (task.status === 'done') {
       row.append(badge(ui, statusLabel(t, 'todo', 'done'), 'accent'));
       row.append(button(ctx, t.reopenTask, 'ph-btn ph-btn--ghost ph-btn--sm', async () => {
@@ -2489,10 +2569,41 @@ function mountProject(ctx) {
     return row;
   }
 
+  /** 任务编辑/移动:复用 updateTodo(改标题、说明、所属步骤、优先级)，改动进审计。 */
+  function openTaskEdit(task) {
+    if (!project) return;
+    const m = showModal(L('编辑任务', 'Edit task'), {});
+    const title = textInput(ui, task.title, t.todoTitle || t.addTodoPh, '');
+    const detail = textArea(ui, task.detail || '', L('详情 / 验收标准', 'Details / acceptance'), '', 4);
+    const stepOptions = [{ value: '', label: L('(不挂步骤)', '(no step)') }, ...steps().map((s) => ({ value: s.id, label: s.title }))];
+    const stepSelect = selectInput(ui, stepOptions, task.stepId || '', '', null);
+    const priority = selectInput(ui, ['low', 'normal', 'high', 'urgent'].map((v) => ({ value: v, label: statusLabel(t, 'priority', v) })), task.priority || 'normal', '', null);
+    m.body.append(
+      field(ui, L('标题', 'Title'), title),
+      field(ui, L('详情 / 验收标准', 'Details / acceptance'), detail),
+      field(ui, L('所属步骤', 'Step'), stepSelect),
+      field(ui, L('优先级', 'Priority'), priority),
+    );
+    const save = async () => {
+      const res = await call(ctx, t, 'updateTodo', [
+        project.id,
+        task.id,
+        { title: title.value.trim() || task.title, detail: detail.value, stepId: stepSelect.value, priority: priority.value },
+      ]);
+      if (res === undefined) return;
+      toast(ctx, t.saved, 'plain');
+      closeModal();
+      await loadProject();
+    };
+    m.foot.append(modalActions(ui, button(ctx, t.saveChanges, 'ph-btn ph-btn--primary', save), cancelButton(ctx, m, t)));
+  }
+
   function tasksAddRow() {
+    const step = currentStep();
     const addRow = h(ui, 'div', 'ph-addtask');
     addRow.append(icon(ui, 'plus', 'ph-addtask__plus'));
-    const addInput = textInput(ui, '', t.addTodoPh, 'ph-input--bare ph-grow');
+    // 输入区直接写清任务会加到哪一步，切换步骤后占位文字跟着变。
+    const addInput = textInput(ui, '', step ? L(`添加到「${step.title}」…`, `Add to "${step.title}"…`) : t.addTodoPh, 'ph-input--bare ph-grow');
     const priority = selectInput(ui, ['low', 'normal', 'high', 'urgent'].map((v) => ({ value: v, label: statusLabel(t, 'priority', v) })), 'normal', 'ph-select--sm');
     const doAdd = async () => {
       const title = addInput.value.trim();
@@ -3715,6 +3826,7 @@ function mountBlueprint(ctx) {
     runBtn,
     stopBtn,
     button(ctx, L('自动布局', 'Auto layout'), 'ph-btn ph-btn--outline ph-btn--sm', () => autoLayout()),
+    button(ctx, L('从路线生成', 'From route'), 'ph-btn ph-btn--outline ph-btn--sm', () => void loadFromRoute()),
     button(ctx, L('刷新', 'Refresh'), 'ph-btn ph-btn--ghost ph-btn--sm', () => void onProjectChange()),
     statsEl,
   );
@@ -4101,6 +4213,19 @@ function mountBlueprint(ctx) {
     dirty = true;
     render();
     fitView();
+  }
+
+  /** 从当前项目的执行路线生成蓝图预览:不保存、不运行，只放到画布上等你修改。 */
+  async function loadFromRoute() {
+    const preview = await invoke('fromRoute');
+    if (!preview) return;
+    graph = { revision: preview.revision, nodes: preview.nodes || [], edges: preview.edges || [], modules: preview.modules || graph.modules || [] };
+    selected = null;
+    dirty = true;
+    syncSeq();
+    render();
+    fitView();
+    toast(ctx, L('已从路线生成预览(未保存,可在画布上修改后保存)', 'Preview generated from the route (not saved; edit and save)'), 'plain');
   }
 
   /** 执行顺序(Kahn):画布上看到的顺序,就是运行时的顺序。 */

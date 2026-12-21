@@ -147,3 +147,19 @@ it('审批节点暂停运行,批准后继续;等待中可取消', async () => {
   await invoke('cancel', run2.id);
   await expect.poll(() => invoke('status'), { timeout: 10000 }).toMatchObject({ status: 'cancelled' });
 });
+
+it('从执行路线生成蓝图预览,不保存不运行', async () => {
+  await svc.addStep(id, { title: '第一步' }, 'human');
+  await svc.addStep(id, { title: '第二步' }, 'human');
+  const steps = (await svc.getProject(id)).steps;
+  await svc.updateStep(id, steps[0]!.id, { status: 'done' }, 'human');
+  const preview = (await invoke('fromRoute')) as { revision: number; nodes: Array<{ type: string; value: string }>; edges: unknown[] };
+  expect(preview.revision).toBe(0);
+  expect(preview.nodes.map((n) => n.type)).toEqual(['text', 'text', 'gate', 'output']);
+  expect(preview.nodes[0]!.value).toContain('第一步');
+  expect(preview.nodes[1]!.value).toContain('第二步');
+  expect(preview.edges).toHaveLength(3);
+  // 预览不落盘:已保存的蓝图仍是空图。
+  expect(((await invoke('get')) as { revision: number; nodes: unknown[] }).revision).toBe(0);
+  expect(((await invoke('get')) as { nodes: unknown[] }).nodes).toEqual([]);
+});

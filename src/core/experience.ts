@@ -233,6 +233,25 @@ export function lexicalScore(card: ExperienceCard, query: string): number {
 }
 
 /** 按错误码挑最相关的卡,再按词法相关、净分、新旧排序,最后按 token 预算截断。 */
+/**
+ * 相关性的最低门槛:有查询文本或向量信号时，完全不相关的卡宁可一张都不选。
+ * 只是起步阈值，可在调用处覆盖。
+ */
+export const RELEVANCE_MIN = { lexical: 2, cosine: 0.35 };
+
+/** 一张卡和这次查询是否相关:错误码命中、词面过阈、或向量余弦过阈。没有查询信号时一律放行。 */
+export function isRelevant(card: ExperienceCard, opts?: SelectOptions): boolean {
+  if (!opts) return true;
+  if (!opts.text && !opts.vectors) return true;
+  if (opts.code && card.errorHints.some((hint) => opts.code!.includes(hint.code))) return true;
+  if (opts.text && lexicalScore(card, opts.text) >= RELEVANCE_MIN.lexical) return true;
+  if (opts.vectors) {
+    const vector = opts.vectors.cards.get(card.id);
+    if (vector && cosine(opts.vectors.query, vector) >= RELEVANCE_MIN.cosine) return true;
+  }
+  return false;
+}
+
 /** 这张卡现在能被注入吗:启用、未被可用后继替代、未退休、未过期、作用域匹配。 */
 function injectable(card: ExperienceCard, now: number, superseded: Set<string>, projectId?: string): boolean {
   return (
@@ -283,7 +302,7 @@ export function selectCards(cards: readonly ExperienceCard[], opts?: SelectOptio
       )
       .map((c) => c.supersedes!),
   );
-  const enabled = cards.filter((c) => injectable(c, now, superseded, opts?.projectId));
+  const enabled = cards.filter((c) => injectable(c, now, superseded, opts?.projectId)).filter((c) => isRelevant(c, opts));
   // 词面分预先算好,排序里不重复计算。
   const scores = new Map(enabled.map((c) => [c.id, opts?.text ? lexicalScore(c, opts.text) : 0]));
   const ranked = [...enabled].sort((a, b) => compareCards(a, b, { code: opts?.code, scores, vectors: opts?.vectors }));

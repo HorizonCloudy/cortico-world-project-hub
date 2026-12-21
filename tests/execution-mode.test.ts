@@ -299,6 +299,37 @@ describe('审批与执行档位', () => {
     expect(updated.proposals.find((p) => p.id === proposalId)?.metrics).toBe('错误数 3 → 1');
   });
 
+  it('提案决定后可交给 AI 继续,同一决定只触发一次', async () => {
+    const host = new FakeHost();
+    await svc.mount(host);
+    const { project, proposalId } = await makeProjectWithProposal('approved');
+    await expect(svc.continueProposal(project.id, proposalId, 'ai')).rejects.toThrow(/人类/);
+    expect(await svc.continueProposal(project.id, proposalId, 'human')).toEqual({ started: true });
+    expect(await svc.continueProposal(project.id, proposalId, 'human')).toEqual({ started: false });
+    expect(host.events.filter((event) => event.type === 'project-hub.proposal-next')).toHaveLength(1);
+  });
+
+  it('独立评审只写 proposal.review,不改状态,且人类专属', async () => {
+    const host = new FakeHost();
+    host.cognition = { request: async () => ({ text: '优点:清楚\n遗漏:没写回滚\n未知:真实耗时' }) } as never;
+    await svc.mount(host);
+    const { project, proposalId } = await makeProjectWithProposal('review');
+    await expect(svc.reviewProposal(project.id, proposalId, 'ai')).rejects.toThrow(/人类/);
+    const updated = await svc.reviewProposal(project.id, proposalId, 'human');
+    const proposal = updated.proposals.find((item) => item.id === proposalId)!;
+    expect(proposal.review).toContain('遗漏');
+    expect(proposal.status).toBe('review');
+  });
+
+  it('修订稿用 revisionOf 关联旧稿,旧稿保留', async () => {
+    const { project, proposalId } = await makeProjectWithProposal('rejected');
+    const updated = await svc.addProposal(project.id, { title: '提案(修订)', body: '修订正文', revisionOf: proposalId }, 'ai');
+    const revision = updated.proposals[updated.proposals.length - 1]!;
+    expect(revision.revisionOf).toBe(proposalId);
+    expect(updated.proposals.some((item) => item.id === proposalId && item.status === 'rejected')).toBe(true);
+    await expect(svc.addProposal(project.id, { title: 'x', body: 'y', revisionOf: 'missing' }, 'ai')).rejects.toThrow(/不存在/);
+  });
+
   it('导入不带入人类的审批:approved 提案回到 review 且没有决策记录', async () => {
     const { project, proposalId } = await makeProjectWithProposal('approved');
     await svc.exportProject(project.id, undefined, 'human');

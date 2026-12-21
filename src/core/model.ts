@@ -126,6 +126,10 @@ export interface Proposal {
   verdictAt?: string;
   /** 到期提醒去重(80% / 100% 两档)。 */
   reminderAt?: string;
+  /** 这是对哪条提案的修订(旧稿 id);旧稿保留，供回看驳回理由。 */
+  revisionOf?: string;
+  /** 可选的独立评审(AI 起草，只列优点 / 遗漏 / 未知，最终由人决定)。 */
+  review?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -352,6 +356,10 @@ function parseProposal(raw: unknown): Proposal {
     const value = optionalText(o[key], `proposal.${key}`, 64);
     if (value) proposal[key] = value;
   }
+  const revisionOf = optionalText(o.revisionOf, 'proposal.revisionOf', 64);
+  if (revisionOf) proposal.revisionOf = revisionOf;
+  const review = optionalText(o.review, 'proposal.review', LIMITS.body);
+  if (review) proposal.review = review;
   return proposal;
 }
 

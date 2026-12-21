@@ -210,10 +210,10 @@ describe('AI 工具面', () => {
     expect(report.passed).toBe(true);
     await svc.panelInvoke('settings', 'experienceEnable', [card.id, true]);
     expect((await svc.listExperience()).find((c) => c.id === card.id)?.enabled).toBe(true);
-    const project = await makeProject();
+    const project = await makeProject('覆盖文档前备份');
     expect(await call('proj_show', { projectId: project.id })).toContain('经验卡提示');
     // 任务进入进行中 / 完成时也带提示,其他状态不带。
-    await call('proj_todo_add', { projectId: project.id, title: '发版任务' });
+    await call('proj_todo_add', { projectId: project.id, title: '覆盖文档前先备份' });
     const todo = (await svc.getProject(project.id)).todos[0]!;
     expect(await call('proj_todo_update', { projectId: project.id, todoId: todo.id, status: 'doing' })).toContain('经验卡提示');
     expect(await call('proj_todo_update', { projectId: project.id, todoId: todo.id, status: 'blocked' })).not.toContain('经验卡提示');

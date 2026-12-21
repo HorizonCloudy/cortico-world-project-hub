@@ -75,7 +75,7 @@ export function writeTools(svc: ProjectHubService): ToolDef[] {
     },
 
     proj_proposal_add: async (args) =>
-      json(await svc.addProposal(reqStr(args, 'projectId'), { title: reqStr(args, 'title'), body: args.body ?? '' }, 'ai')),
+      json(await svc.addProposal(reqStr(args, 'projectId'), { title: reqStr(args, 'title'), body: args.body ?? '', revisionOf: args.revisionOf }, 'ai')),
 
     proj_proposal_update: async (args) =>
       json(

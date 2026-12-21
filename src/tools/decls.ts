@@ -168,12 +168,13 @@ export const PROJ_TOOL_DECLS: readonly ToolDecl[] = [
   },
   {
     name: 'proj_proposal_add',
-    description: 'Add a proposal (idea, plan, change request) to a project.',
+    description: 'Add a proposal (idea, plan, change request) to a project. Pass revisionOf to mark it as a revision of an earlier proposal.',
     tags: ['write'],
     parameters: schema({
       projectId,
       title: { type: 'string' },
       body: { type: 'string' },
+      revisionOf: { type: 'string', description: 'Optional: id of the earlier proposal this one revises (keeps the old one for history).' },
     }, ['projectId', 'title']),
   },
   {
@@ -381,6 +382,7 @@ export const PROJ_EVENT_DECLS = [
   { type: 'project-hub.doc-changed', description: { zh: '已登记文档被外部改动。', en: 'A tracked document changed outside the plugin.' } },
   { type: 'project-hub.harness-finished', description: { zh: '一次 Harness 委派结束。', en: 'A harness delegation finished.' } },
   { type: 'project-hub.harness-health', description: { zh: 'Harness 可用性变化(变为不可用或恢复)。', en: 'A harness became unavailable or recovered.' } },
+  { type: 'project-hub.proposal-next', description: { zh: '人类对提案做出决定后，明确请 AI 继续。', en: 'A human asked the AI to continue after deciding on a proposal.' } },
   { type: 'project-hub.approval-needed', description: { zh: '有 Harness 委派等待人类批准。', en: 'A harness delegation is waiting for human approval.' } },
   { type: 'project-hub.proposal-due', description: { zh: '已通过提案的观察窗到期,等待人类裁决。', en: 'A proposal observation window is due for a human verdict.' } },
 ] as const;

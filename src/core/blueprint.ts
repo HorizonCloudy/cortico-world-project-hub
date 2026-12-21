@@ -6,6 +6,7 @@ import { newId } from './model.ts';
 import { writeJsonAtomic } from './persist.ts';
 import type { ProjectHubService } from './service.ts';
 import type { HarnessRun } from './harness.ts';
+import type { Project } from './model.ts';
 
 const kinds = ['start', 'text', 'document', 'analysis', 'task', 'proposal', 'harness', 'skill', 'assemble', 'gate', 'module', 'output'] as const;
 type Kind = typeof kinds[number];
@@ -235,6 +236,37 @@ export class Blueprints {
     return runs;
   }
 
+  /**
+   * 从项目的执行路线生成蓝图预览:不保存、不运行，只是把步骤与未完成任务转成可编辑的节点图。
+   * - 有步骤:按步骤顺序串联;未完成的步骤后面插一个「人类审批」节点，标明需要确认。
+   * - 没有步骤:把未完成任务逐个接成文本节点。
+   * - 最后收口到输出节点。返回的 revision 与当前已保存版本一致，直接保存即可覆盖评审。
+   */
+  private async previewFromProject(project: Project, file: string): Promise<Graph> {
+    const current = await this.readGraph(file);
+    const nodes: Step[] = [];
+    const edges: Edge[] = [];
+    const add = (type: Kind, value: string) => {
+      const node: Step = { id: `n${nodes.length + 1}`, type, x: 40 + nodes.length * 240, y: 60, value };
+      nodes.push(node);
+      if (nodes.length > 1) edges.push({ from: nodes[nodes.length - 2]!.id, to: node.id });
+      return node;
+    };
+    const steps = [...project.steps].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    if (steps.length) {
+      for (const step of steps) {
+        add('text', `步骤:${step.title}${step.status === 'done' ? '(已完成)' : ''}`);
+        if (step.status !== 'done') add('gate', `确认步骤「${step.title}」是否完成`);
+      }
+    } else {
+      const open = project.todos.filter((todo) => todo.status !== 'done');
+      for (const todo of open.slice(0, 20)) add('text', `任务:${todo.title}`);
+      if (!nodes.length) add('text', project.name);
+    }
+    add('output', '');
+    return { revision: current.revision, nodes, edges, modules: current.modules ?? [] };
+  }
+
   /** 读并校验某个项目的蓝图(不存在就是空图)。 */
   private async readGraph(file: string): Promise<Graph> {
     const g = await load<Graph>(file, { revision: 0, nodes: [], edges: [], modules: [] });
@@ -297,6 +329,7 @@ export class Blueprints {
     const file = join(this.root, 'blueprints', `${id}.json`);
     switch (method) {
       case 'get': return this.readGraph(file);
+      case 'fromRoute': return this.previewFromProject(project, file);
       case 'options': return {
         proposals: project.proposals.filter((p) => p.status === 'approved' && !p.verdict).map(({ id: proposalId, title }) => ({ id: proposalId, title })),
         harnesses: this.hub.listHarnesses().map(({ id: harnessId, label }) => ({ id: harnessId, label })),

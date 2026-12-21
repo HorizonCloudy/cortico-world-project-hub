@@ -189,6 +189,8 @@ export class ProjectHubService {
   private readonly autoSyncQueued = new Set<string>();
   private readonly autoSyncLoops = new Map<string, Promise<void>>();
   private readonly autoSyncFailures = new Map<string, string>();
+  /** 已经请求过 AI 接续的提案决定(project:proposal:updatedAt)。 */
+  private readonly continuedProposals = new Set<string>();
   private readonly ownLog: ServiceLog;
 
   constructor(ctx: WorldContext<ProjectHubConfigSection>, log: ServiceLog = silentLog) {
@@ -947,19 +949,22 @@ export class ProjectHubService {
   // 提案
   // -------------------------------------------------------------------------
 
-  async addProposal(id: string, input: { title: unknown; body: unknown }, actor: Actor): Promise<Project> {
+  async addProposal(id: string, input: { title: unknown; body: unknown; revisionOf?: unknown }, actor: Actor): Promise<Project> {
     return this.store.update(
       id,
       undefined,
       (project) => {
         assertCapacity(project.proposals, LIMITS.proposals, '提案');
         const now = this.now();
+        const revisionOf = input.revisionOf === undefined || input.revisionOf === null || input.revisionOf === '' ? undefined : String(input.revisionOf);
+        if (revisionOf && !project.proposals.some((item) => item.id === revisionOf)) throw new ModelError(`被修订的提案不存在:${revisionOf}`);
         project.proposals.push({
           id: newId('r'),
           title: cleanText(input.title, LIMITS.title, '提案标题'),
           body: cleanText(input.body, LIMITS.body, '提案正文', { allowEmpty: true }),
           status: 'draft',
           decisions: [],
+          ...(revisionOf ? { revisionOf } : {}),
           createdAt: now,
           updatedAt: now,
         });
@@ -1010,8 +1015,64 @@ export class ProjectHubService {
     );
   }
 
-  async decideProposal(id: string, proposalId: string, outcome: 'approved' | 'rejected', summary: string, actor: Actor): Promise<Project> {
-    if (actor !== 'human') throw humanOnly('只有人类可以审批提案');
+  /**
+   * 人类专属:请 AI 对提案做一次独立评审(优点 / 遗漏 / 未知)。
+   * 评审只写进 proposal.review，不改变提案状态，也不替人类做决定。
+   */
+  async reviewProposal(id: string, proposalId: string, actor: Actor): Promise<Project> {
+    if (actor !== 'human') throw humanOnly('请 AI 独立评审只能由人类在面板操作');
+    const project = await this.store.get(id);
+    const proposal = project.proposals.find((item) => item.id === proposalId);
+    if (!proposal) throw new ModelError(`提案不存在:${proposalId}`);
+    if (!this.host?.cognition) throw new Error('当前部署没有 host.cognition 通道,无法做独立评审');
+    const result = await this.host.cognition.request({
+      brief: [
+        '请独立评审下面这份项目提案。只列「优点」「遗漏」「未知」三点，每点一两句;不要替人类做决定。',
+        `标题:${proposal.title}`,
+        `正文:${proposal.body}`,
+        `预测:${proposal.prediction || '(未写)'}`,
+      ].join('\n'),
+    });
+    if (!('text' in result)) throw new Error('独立评审没有返回文本');
+    return this.store.update(
+      id,
+      undefined,
+      (p) => {
+        const item = p.proposals.find((x) => x.id === proposalId);
+        if (item) item.review = cleanText(result.text, LIMITS.body, '独立评审', { allowEmpty: true });
+      },
+      { actor, action: 'proposal.review' },
+    );
+  }
+
+  /**
+   * 人类专属:提案通过或驳回后，明确请 AI 接着做(推一条内部事件)。
+   * 默认是等待用户;同一决定(按提案的 updatedAt 区分)只接续一次。
+   */
+  async continueProposal(id: string, proposalId: string, actor: Actor): Promise<{ started: boolean }> {
+    if (actor !== 'human') throw humanOnly('请 AI 继续只能由人类在面板操作');
+    const project = await this.store.get(id);
+    const proposal = project.proposals.find((item) => item.id === proposalId);
+    if (!proposal) throw new ModelError(`提案不存在:${proposalId}`);
+    if (proposal.status !== 'approved' && proposal.status !== 'rejected') {
+      throw new Error('只有已通过或已驳回的提案才能交给 AI 继续');
+    }
+    const key = `${project.id}:${proposal.id}:${proposal.updatedAt}`;
+    if (this.continuedProposals.has(key)) return { started: false };
+    this.continuedProposals.add(key);
+    const next = proposal.status === 'approved'
+      ? '提案已通过:请按提案继续推进(外部命令与委派仍走既有审批门)。'
+      : '提案被驳回:请阅读审批理由，决定是否修订提案后再提交。';
+    await this.push('project-hub.proposal-next', `人类已对提案「${proposal.title}」(${proposal.id})做出决定:${proposal.status === 'approved' ? '通过' : '驳回'}。${next}`, {
+      trigger: 'flush',
+      origin: 'internal',
+      senderKey: this.ctx.id,
+      meta: { projectId: project.id, proposalId: proposal.id },
+    });
+    return { started: true };
+  }
+
+  async decideProposal(id: string, proposalId: string, outcome: 'approved' | 'rejected', summary: string, actor: Actor): Promise<Project> {    if (actor !== 'human') throw humanOnly('只有人类可以审批提案');
     return this.store.update(
       id,
       undefined,
@@ -1686,6 +1747,8 @@ export class ProjectHubService {
     const meta: Record<string, Route> = {
       updateProposal: () => this.updateProposal(str(0), str(1), obj(2) as { title?: unknown; body?: unknown; status?: unknown }, 'human'),
       decideProposal: () => this.decideProposal(str(0), str(1), args[2] === 'rejected' ? 'rejected' : 'approved', str(3), 'human'),
+      continueProposal: () => this.continueProposal(str(0), str(1), 'human'),
+      reviewProposal: () => this.reviewProposal(str(0), str(1), 'human'),
       updateTodo: () => this.updateTodo(str(0), str(1), obj(2) as { title?: unknown; detail?: unknown; status?: unknown; priority?: unknown; stepId?: unknown }, 'human'),
       completeTodo: () => this.completeTodo(str(0), str(1), typeof args[2] === 'string' ? args[2] : undefined, 'human'),
     };
@@ -1717,7 +1780,7 @@ export class ProjectHubService {
         addStep: () => this.addStep(str(0), { title: args[1], order: args[2] }, 'human'),
         updateStep: () => this.updateStep(str(0), str(1), obj(2) as { title?: unknown; status?: unknown; order?: unknown }, 'human'),
         addTodo: () => this.addTodo(str(0), { title: args[1], stepId: args[2], priority: args[3] }, 'human'),
-        addProposal: () => this.addProposal(str(0), { title: args[1], body: args[2] ?? '' }, 'human'),
+        addProposal: () => this.addProposal(str(0), { title: args[1], body: args[2] ?? '', revisionOf: args[3] }, 'human'),
         decideVerdict: () => this.decideProposalVerdict(str(0), str(1), args[2], str(3), typeof args[4] === 'string' ? args[4] : undefined, 'human'),
         readDoc: () => this.readDoc(str(0), str(1)),
         untrackDoc: () => this.untrackDoc(str(0), str(1), 'human'),
