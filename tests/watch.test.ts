@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DocMonitor, type DocChange, type TrackedDoc } from '../src/core/docs.ts';
 
 let root: string;
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'hub-watch-'));
+  root = await realpath(await mkdtemp(join(tmpdir(), 'hub-watch-')));
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });

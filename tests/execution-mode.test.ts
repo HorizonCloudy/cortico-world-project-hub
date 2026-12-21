@@ -5,7 +5,8 @@
  * self-review 档位可以跳过人类审批门,但每一笔都要留下可查的 harness.receipt。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ToolCallContext, ToolDef } from 'cortico/core/types.ts';
@@ -15,6 +16,7 @@ import { PROJECT_HUB } from '../src/definition.ts';
 import type { HarnessEntryConfig, ProjectHubConfigSection } from '../src/core/config.ts';
 import { ProjectHubService } from '../src/core/service.ts';
 import { resolveHarnessArgs } from '../src/core/harness-channel.ts';
+import { EvalStore } from '../src/core/evaluator.ts';
 import type { HarnessRun } from '../src/core/harness.ts';
 import type { Project } from '../src/core/model.ts';
 import type { HarnessReceipt } from '../src/core/store.ts';
@@ -39,7 +41,7 @@ const echoHarness = (): HarnessEntryConfig => ({
 });
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'hub-exec-mode-'));
+  scratch = await realpath(await mkdtemp(join(tmpdir(), 'hub-exec-mode-')));
   managed = join(scratch, 'managed');
   await mkdir(managed, { recursive: true });
   ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: scratch });
@@ -336,6 +338,67 @@ describe('审批与执行档位', () => {
     } finally {
       process.env.PATH = original;
     }
+  });
+
+  it('经验提示:向量按卡片 id 传给排序,首卡跟随模拟向量变化', async () => {
+    const cardA = await svc.proposeExperience({ title: '校对字幕', whenToUse: '校对字幕时', exitRule: '看完' }, 'ai');
+    const cardB = await svc.proposeExperience({ title: '果园灌溉', whenToUse: '浇树时', exitRule: '浇完' }, 'ai');
+    const evals = new EvalStore({ dataDir: ctx.dataDir });
+    for (const card of [cardA, cardB]) {
+      await evals.saveReport({
+        cardId: card.id, at: new Date().toISOString(), cases: 1, hits: 1, misses: 0, falsePositives: 0, baselineHits: 0, improvement: 1,
+        canary: 'pass', composition: { falsePositives: 0, passed: true }, passed: true, reason: 'ok', details: [],
+      });
+      await svc.setExperienceEnabled(card.id, true, 'human');
+    }
+    let bias: 'A' | 'B' = 'B';
+    const server = createServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => {
+        const { input } = JSON.parse(body) as { input: string[] };
+        const embeddings = input.map((text) => {
+          if (text.includes('校对字幕的字数')) return [1, 0];
+          if (text.includes('校对字幕')) return bias === 'A' ? [1, 0] : [0.2, 0.9];
+          return bias === 'B' ? [1, 0] : [0.2, 0.9];
+        });
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ embeddings }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    ctx.cfg.embeddingBackend = 'ollama';
+    ctx.cfg.embeddingModel = 'm-test';
+    ctx.cfg.embeddingEndpoint = `http://127.0.0.1:${port}`;
+    try {
+      const head = async () => ((await svc.experienceHint(undefined, undefined, '校对字幕的字数')) || '').split('\n')[0] || '';
+      bias = 'B';
+      expect(await head()).toContain(`[经验卡 ${cardB.id}]`);
+      // 换模型名让卡向量缓存失效:这次模拟向量偏向 A,首卡应变成 A。
+      bias = 'A';
+      ctx.cfg.embeddingModel = 'm-test-2';
+      expect(await head()).toContain(`[经验卡 ${cardA.id}]`);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('连续操作合并同步:自动文档追上最新进度', async () => {
+    const project = await svc.createProject({ name: '同步', parentDir: managed, folder: 'sync-demo' }, 'human');
+    await Promise.all(Array.from({ length: 12 }, (_, i) => svc.addTodo(project.id, { title: `任务 ${i + 1}` }, 'ai')));
+    const todoMd = (await svc.readDoc(project.id, 'TODO.md')).text;
+    const handoff = (await svc.readDoc(project.id, 'HANDOFF.md')).text;
+    expect(todoMd).toContain('## 未完成 (12)');
+    expect(todoMd).toContain('任务 12');
+    expect(handoff).toContain('任务 0/12 完成');
+    expect(svc.autoSyncError(project.id)).toBeNull();
+    const first = (await svc.getProject(project.id)).todos[0]!;
+    await svc.completeTodo(project.id, first.id, undefined, 'ai');
+    expect((await svc.readDoc(project.id, 'HANDOFF.md')).text).toContain('任务 1/12 完成');
+    // 手动重试走同一份同步逻辑,内容(忽略更新时间)已是最新时不写文件。
+    expect(((await svc.panelInvoke('project', 'syncDocs', [project.id])) as { updated: string[] }).updated).toEqual([]);
   });
 
   it('健康扫描只在可用性变化时推事件', async () => {

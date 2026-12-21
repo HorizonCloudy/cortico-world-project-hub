@@ -8,7 +8,7 @@
  * 「带 ~ 的普通文件」「搜索不漏拒止文件」「maxFileBytes 回落」与平台无关,全平台都跑。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -27,7 +27,7 @@ let root: string;
 let project: Project;
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'hub-win-deny-'));
+  scratch = await realpath(await mkdtemp(join(tmpdir(), 'hub-win-deny-')));
   managed = join(scratch, 'managed');
   await mkdir(managed, { recursive: true });
   ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: scratch });

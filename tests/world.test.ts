@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { FakeHost } from './helpers/fake-host.ts';
 
 let scratchDir: string;
 beforeEach(() => {
-  scratchDir = mkdtempSync(join(tmpdir(), 'project-hub-world-'));
+  scratchDir = realpathSync(mkdtempSync(join(tmpdir(), 'project-hub-world-')));
 });
 afterEach(() => rmSync(scratchDir, { recursive: true, force: true }));
 

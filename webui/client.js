@@ -221,6 +221,8 @@ function makeText(zh) {
     doneExpanded: pickOne('收起已完成', 'Hide done'),
     emptyStepTasks: pickOne('这一步还没有任务。', 'No tasks in this step yet.'),
     emptyFilterTasks: pickOne('这个筛选下没有任务。', 'No tasks match this filter.'),
+    allDoneTasks: (n) => zh ? `这一步的任务都完成了(共 ${n} 项),展开可查看全部。` : `All tasks in this step are done (${n}); expand to see them.`,
+    reopenTask: pickOne('重新打开', 'Reopen'),
     taskMeta: (actor, priority) => zh ? `${actor} · ${priority}优先级` : `${actor} · ${priority} priority`,
     proposalKickerReview: pickOne('待你决定', 'Needs your decision'),
     proposalKickerDraft: pickOne('提案草稿', 'Proposal draft'),
@@ -1819,6 +1821,7 @@ function mountProject(ctx) {
   let activity = [];
   let backups = [];
   let trash = [];
+  let syncError = null;
   let modal = null;
   let loading = false;
   let loadAgain = false;
@@ -1900,10 +1903,12 @@ function mountProject(ctx) {
       quiet(ctx, 'activity', [project.id, 50], []),
       quiet(ctx, 'listBackups', [], []),
       quiet(ctx, 'listTrash', [], []),
+      quiet(ctx, 'syncError', [project.id], { error: null }),
     ]);
     activity = Array.isArray(results[0]) ? results[0] : [];
     backups = Array.isArray(results[1]) ? results[1].filter((b) => b.projectId === project.id) : [];
     trash = Array.isArray(results[2]) ? results[2].filter((x) => x.projectId === project.id) : [];
+    syncError = results[3] && typeof results[3].error === 'string' ? results[3].error : null;
     render();
   }
 
@@ -2087,8 +2092,21 @@ function mountProject(ctx) {
     if (prediction) m.body.append(field(ui, L('预测', 'Prediction'), prediction));
     if (proposal && proposal.decisions && proposal.decisions.length) {
       const decisions = h(ui, 'div', 'ph-decisions');
+      decisions.append(h(ui, 'div', 'ph-micro', L('审批决定', 'Approval decisions')));
       for (const d of proposal.decisions) decisions.append(h(ui, 'div', 'ph-decisionrow', `${fmtClock(ctx, d.at)} · ${actorLabel(t, d.actor)} · ${d.outcome} · ${d.summary || ''}`));
       m.body.append(decisions);
+    }
+    if (proposal && proposal.verdict) {
+      // 审批通过是决定「去做」,裁决是执行后对结果的判断:分开显示,理由、时间与当时的指标快照都保留。
+      const verdictBox = h(ui, 'div', 'ph-verdict');
+      verdictBox.append(h(ui, 'div', 'ph-micro', L('执行后裁决', 'Verdict after execution')));
+      verdictBox.append(h(ui, 'div', 'ph-decisionrow', `${proposal.verdict}${proposal.verdictAt ? ` · ${fmtClock(ctx, proposal.verdictAt)}` : ''}`));
+      if (proposal.verdictNote) verdictBox.append(h(ui, 'div', 'ph-decisionrow', `${L('理由', 'Reason')}:${proposal.verdictNote}`));
+      if (proposal.metrics) verdictBox.append(h(ui, 'div', 'ph-decisionrow', `${L('当时的指标快照', 'Metrics snapshot then')}:${proposal.metrics}`));
+      m.body.append(verdictBox);
+    } else if (proposal && proposal.status === 'approved') {
+      // 审批通过不等于目标已达成:还没裁决就明说待裁决。
+      m.body.append(h(ui, 'div', 'ph-decisionrow', L('审批已通过 · 待裁决(执行后由人类记录裁决)', 'Approved · awaiting a verdict (recorded by a human after execution)')));
     }
     if (!isNew) m.body.append(field(ui, t.decisionReason, reason));
     const busy = async (fn, okText) => {
@@ -2327,6 +2345,18 @@ function mountProject(ctx) {
     head.append(title);
     card.append(head);
     card.append(h(ui, 'p', 'ph-copy ph-card__desc', t.docsDesc));
+    // 自动同步失败时给出原因与手动重试入口(重试会用最新进度重写自动区块，手写区保留)。
+    if (syncError) {
+      const warn = h(ui, 'div', 'ph-bp__err');
+      warn.append(h(ui, 'span', null, L(`自动同步文档失败:${syncError}。`, `Auto-sync failed: ${syncError}.`)));
+      warn.append(button(ctx, L('重试同步', 'Retry sync'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
+        const res = await call(ctx, t, 'syncDocs', [project.id]);
+        if (res === undefined) return;
+        toast(ctx, L('已同步', 'Synced'), 'plain');
+        await loadProject();
+      }));
+      card.append(warn);
+    }
     const list = h(ui, 'div', 'ph-doclist');
     if (!tracked.length) list.append(h(ui, 'div', 'ph-placeholder', t.docsEmpty));
     else {
@@ -2387,7 +2417,9 @@ function mountProject(ctx) {
     } else {
       const doneItems = all.filter((x) => x.status === 'done');
       const visible = visibleTasks(all);
-      if (!visible.length) list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', filter === 'all' ? t.emptyStepTasks : t.emptyFilterTasks));
+      // 空态分开判断:没有任务、全部完成(可展开)、当前筛选无结果。
+      if (!all.length) list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', t.emptyStepTasks));
+      else if (!visible.length) list.append(h(ui, 'div', 'ph-placeholder ph-placeholder--pad', filter === 'all' ? t.allDoneTasks(doneItems.length) : t.emptyFilterTasks));
       for (const task of visible) list.append(taskRow(task));
       if (filter === 'all' && doneItems.length) {
         const toggle = h(ui, 'button', 'ph-done-toggle');
@@ -2439,6 +2471,11 @@ function mountProject(ctx) {
     row.append(check, txt);
     if (task.status === 'done') {
       row.append(badge(ui, statusLabel(t, 'todo', 'done'), 'accent'));
+      row.append(button(ctx, t.reopenTask, 'ph-btn ph-btn--ghost ph-btn--sm', async () => {
+        const res = await call(ctx, t, 'updateTodo', [project.id, task.id, { status: 'todo' }]);
+        if (res === undefined) return;
+        await loadProject();
+      }));
     } else if (task.status === 'doing') {
       row.append(badge(ui, statusLabel(t, 'todo', 'doing'), 'accent'));
     } else {
@@ -2533,8 +2570,14 @@ function mountProject(ctx) {
     const bL = h(ui, 'div', 'ph-band__left');
     bL.append(icon(ui, 'route', 'ph-band__icon'), h(ui, 'span', 'ph-band__title', t.routeTitle), h(ui, 'span', 'ph-band__hint', t.routeHint));
     const bR = h(ui, 'div', 'ph-band__right');
-    bR.append(h(ui, 'span', 'ph-band__progress', t.routeProgress(doneSteps, stepsList.length, pct)));
-    bR.append(meter(ui, pct, 'ph-meter--sm'));
+    if (stepsList.length) {
+      // 有步骤时标明进度是按完成步骤数算的。
+      bR.append(h(ui, 'span', 'ph-band__progress', t.routeProgress(doneSteps, stepsList.length, pct)));
+      bR.append(meter(ui, pct, 'ph-meter--sm'));
+    } else {
+      // 没有步骤时不拿 0% 冒充进度:直接说未建立路线,并写明项目自己的状态(已完成 / 进行中…)。
+      bR.append(h(ui, 'span', 'ph-band__progress', `${L('未建立路线', 'No route yet')} · ${statusLabel(t, 'project', project.status)}`));
+    }
     bR.append(iconButton(ctx, 'plus', t.addStep, 'ph-btn ph-btn--ghost ph-btn--sm', openAddStep));
     append(bHead, bL, bR);
     band.append(bHead);
@@ -2584,6 +2627,8 @@ function mountDelegate(ctx) {
 
   let state = null;
   let modal = null;
+  let loading = false;
+  let refreshTimer = null;
 
   const closeModal = () => {
     if (!modal) return;
@@ -2598,20 +2643,43 @@ function mountDelegate(ctx) {
     return m;
   };
 
-  async function load() {
-    const next = await call(ctx, t, 'state');
-    if (!next) return;
-    state = {
-      harnesses: Array.isArray(next.harnesses) ? next.harnesses : [],
-      pending: Array.isArray(next.pending) ? next.pending : [],
-      runs: Array.isArray(next.runs) ? next.runs : [],
-      projects: Array.isArray(next.projects) ? next.projects : [],
-      requireApproval: next.requireApproval !== false,
-      // 执行档位:未知或缺失一律当默认的「需要批准」(与服务端 fail-closed 一致)。
-      executionMode: next.executionMode === 'self-review' ? 'self-review' : 'require-approval',
-      health: Array.isArray(next.health) ? next.health : [],
-    };
-    render();
+  async function load(opts) {
+    if (loading) return;
+    loading = true;
+    try {
+      const next = opts && opts.silent ? await quiet(ctx, 'state', [], null) : await call(ctx, t, 'state');
+      if (!next) return;
+      state = {
+        harnesses: Array.isArray(next.harnesses) ? next.harnesses : [],
+        pending: Array.isArray(next.pending) ? next.pending : [],
+        runs: Array.isArray(next.runs) ? next.runs : [],
+        projects: Array.isArray(next.projects) ? next.projects : [],
+        requireApproval: next.requireApproval !== false,
+        // 执行档位:未知或缺失一律当默认的「需要批准」(与服务端 fail-closed 一致)。
+        executionMode: next.executionMode === 'self-review' ? 'self-review' : 'require-approval',
+        health: Array.isArray(next.health) ? next.health : [],
+      };
+      render();
+    } finally {
+      loading = false;
+      scheduleRefresh();
+    }
+  }
+
+  /**
+   * 还有待审或运行中的运行时，每 2 秒自动刷新一次，列表和详情保持一致;
+   * 没有活动运行或面板已切走(ctx.root 不再连着文档)就停。
+   */
+  function scheduleRefresh() {
+    if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+    if (!state || !ctx.root.isConnected) return;
+    const active = state.pending.length > 0 || state.runs.some((run) => ['pending-approval', 'running'].includes(run.status));
+    if (!active) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      if (!ctx.root.isConnected) return;
+      void load({ silent: true });
+    }, 2000);
   }
 
   function harnessById(id) { return state.harnesses.find((h) => h.id === id) || null; }
@@ -2758,7 +2826,9 @@ function mountDelegate(ctx) {
     const right = h(ui, 'div', 'ph-runrow__right');
     // 自我审核档位下这笔运行没有经过人类批准:标出来,和批准过的运行区分。
     if (run.selfReviewed === true) right.append(badge(ui, t.selfReviewTag, 'warn'));
-    right.append(statusBadge(ui, t, 'run', run.status));
+    // 审批被拒与运行中取消都是 cancelled,这里按原因区分显示(复用已有的 denied 文案)。
+    const denied = run.status === 'cancelled' && /拒绝/.test(String(run.error || ''));
+    right.append(statusBadge(ui, t, 'run', denied ? 'denied' : run.status));
     if (active) right.append(button(ctx, t.cancelRun, 'ph-btn ph-btn--ghost ph-btn--sm', () => cancelRun(run)));
     right.append(button(ctx, t.viewOutput, 'ph-link ph-link--ok', () => openRunOutput(run)));
     append(row, txt, right);
@@ -3321,7 +3391,15 @@ function mountSettings(ctx) {
         txt.append(
           h(ui, 'div', 'ph-listrow__title', card.title),
           h(ui, 'div', 'ph-listrow__meta', `${L('有用', 'helpful')} ${card.helpful} / ${L('误导', 'harmful')} ${card.harmful}${card.suggestRetire ? L(' · 建议退役', ' · consider retiring') : ''} · ${card.scope === 'global' ? L('全局', 'global') : card.scope} · ${card.whenToUse}`),
+          h(ui, 'div', 'ph-listrow__meta ph-mono', `id: ${card.id}`),
         );
+        const copyId = button(ctx, L('复制 ID', 'Copy ID'), 'ph-btn ph-btn--ghost ph-btn--sm', () => {
+          const write = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(card.id) : Promise.reject(new Error('no clipboard'));
+          write.then(
+            () => ui.toast(L('已复制卡片 ID', 'Card ID copied'), 'ok'),
+            () => ui.toast(L(`复制失败,ID 是 ${card.id}`, `Copy failed; the ID is ${card.id}`), 'bad'),
+          );
+        });
         const toggle = button(ctx, card.enabled ? L('停用', 'Disable') : L('启用', 'Enable'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
           await call(ctx, t, 'experienceEnable', [card.id, !card.enabled]);
           render();
@@ -3338,21 +3416,50 @@ function mountSettings(ctx) {
           ui.toast(report.passed ? L('评估通过', 'Evaluation passed') : `${L('评估未通过', 'Evaluation failed')}: ${report.reason}`, report.passed ? 'ok' : 'bad');
           render();
         });
-        row.append(txt, badge(ui, card.enabled ? L('已启用', 'Enabled') : L('待审', 'Proposed'), card.enabled ? 'on' : 'plain'), toggle, evaluate, del);
+        row.append(txt, badge(ui, card.enabled ? L('已启用', 'Enabled') : L('待审', 'Proposed'), card.enabled ? 'on' : 'plain'), copyId, toggle, evaluate, del);
         list.append(row);
       }
-      const form = h(ui, 'div', 'ph-row');
+      // 评估用例按卡片标题 + 作用域多选,提交的仍是卡片 ID;同名卡能按项目区分。
+      const cardOptionLabel = (card) => `${card.title} · ${card.scope === 'global' ? L('全局', 'global') : card.scope}`;
+      const multiSelect = (label) => {
+        const select = h(ui, 'select', 'ph-select');
+        select.multiple = true;
+        select.size = Math.min(Math.max(cards.length, 2), 5);
+        select.setAttribute('aria-label', label);
+        for (const card of cards) {
+          const option = h(ui, 'option', null, cardOptionLabel(card));
+          option.value = card.id;
+          select.append(option);
+        }
+        return select;
+      };
+      const picked = (select) => [...select.selectedOptions].map((option) => option.value);
       const codeInput = textInput(ui, '', L('错误码/场景', 'Error code'));
-      const expectInput = textInput(ui, '', L('必须注入的卡 id(逗号分隔)', 'Expect card ids'));
-      const forbidInput = textInput(ui, '', L('禁止注入的卡 id', 'Forbid card ids'));
+      const expectSelect = multiSelect(L('必须注入的卡', 'Cards that must be injected'));
+      const forbidSelect = multiSelect(L('禁止注入的卡', 'Cards that must not be injected'));
+      const expectWrap = h(ui, 'div', 'ph-field');
+      expectWrap.append(h(ui, 'div', 'ph-field__label', L('必须注入的卡(按住 Ctrl 可多选)', 'Must be injected (Ctrl for multi-select)')), expectSelect);
+      const forbidWrap = h(ui, 'div', 'ph-field');
+      forbidWrap.append(h(ui, 'div', 'ph-field__label', L('禁止注入的卡(按住 Ctrl 可多选)', 'Must not be injected (Ctrl for multi-select)')), forbidSelect);
+      const form = h(ui, 'div', 'ph-evalform');
       form.append(
         codeInput,
-        expectInput,
-        forbidInput,
+        expectWrap,
+        forbidWrap,
         button(ctx, L('添加用例', 'Add case'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
-          const split = (value) => String(value).split(',').map((x) => x.trim()).filter(Boolean);
+          const expectIds = picked(expectSelect);
+          const forbidIds = picked(forbidSelect);
+          // 卡片可能已在别处被删掉:提交前再取一次清单，原选择失效就提示，不替换成另一张同名卡。
+          const fresh = await quiet(ctx, 'experienceList', [], []);
+          const alive = new Set(Array.isArray(fresh) ? fresh.map((item) => item.id) : []);
+          const stale = [...expectIds, ...forbidIds].filter((id) => !alive.has(id));
+          if (stale.length) {
+            ui.toast(L(`原选择已失效(卡片不存在):${stale.join('、')}`, `Selection no longer valid: ${stale.join(', ')}`), 'bad');
+            render();
+            return;
+          }
           const res = await call(ctx, t, 'evalCaseAdd', [
-            { code: codeInput.value.trim(), expect: split(expectInput.value), forbid: split(forbidInput.value) },
+            { code: codeInput.value.trim(), expect: expectIds, forbid: forbidIds },
           ]);
           if (res !== undefined) {
             ui.toast(L('已添加', 'Added'), 'ok');

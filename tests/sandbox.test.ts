@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Sandbox, SandboxError } from '../src/core/sandbox.ts';
@@ -8,8 +8,8 @@ let root: string;
 let outside: string;
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'sb-root-'));
-  outside = await mkdtemp(join(tmpdir(), 'sb-out-'));
+  root = await realpath(await mkdtemp(join(tmpdir(), 'sb-root-')));
+  outside = await realpath(await mkdtemp(join(tmpdir(), 'sb-out-')));
   await mkdir(join(root, 'docs'), { recursive: true });
   await writeFile(join(root, 'README.md'), 'hello world\n');
   await writeFile(join(root, 'docs', 'notes.md'), 'line one\nfind me\n');

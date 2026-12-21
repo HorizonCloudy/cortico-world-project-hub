@@ -269,10 +269,18 @@ function compareCards(
 export function selectCards(cards: readonly ExperienceCard[], opts?: SelectOptions): { text: string; ids: string[] } {
   const budget = opts?.budget ?? EXPERIENCE_LIMITS.injectTokenBudget;
   const now = Date.now();
-  // 替代链:后继卡本身可用时，被它取代的旧卡不再注入(旧卡仍是历史，不删除)。
+  // 替代链:后继卡对当前项目可用时，被它取代的旧卡不再注入(旧卡仍是历史，不删除)。
+  // 只看对当前项目可用的后继卡:项目专属卡只替代该项目里的旧卡，不波及其他项目。
   const superseded = new Set(
     cards
-      .filter((c) => c.supersedes && c.enabled && !suggestRetire(c) && (!c.expiresAt || Date.parse(c.expiresAt) > now))
+      .filter(
+        (c) =>
+          c.supersedes &&
+          c.enabled &&
+          !suggestRetire(c) &&
+          (!c.expiresAt || Date.parse(c.expiresAt) > now) &&
+          (!opts?.projectId || c.scope === 'global' || c.scope === opts.projectId),
+      )
       .map((c) => c.supersedes!),
   );
   const enabled = cards.filter((c) => injectable(c, now, superseded, opts?.projectId));

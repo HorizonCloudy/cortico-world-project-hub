@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -14,7 +14,7 @@ let ctx: ReturnType<typeof fakeWorldContext<ProjectHubConfigSection>>;
 let svc: ProjectHubService;
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'hub-panel-routes-'));
+  scratch = await realpath(await mkdtemp(join(tmpdir(), 'hub-panel-routes-')));
   managed = join(scratch, 'managed');
   await mkdir(managed, { recursive: true });
   ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: scratch });

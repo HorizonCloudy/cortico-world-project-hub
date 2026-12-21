@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Project } from '../src/core/model.ts';
@@ -9,7 +9,7 @@ let dataDir: string;
 let store: ProjectStore;
 
 beforeEach(async () => {
-  dataDir = await mkdtemp(join(tmpdir(), 'hub-store-'));
+  dataDir = await realpath(await mkdtemp(join(tmpdir(), 'hub-store-')));
   store = new ProjectStore({ dataDir });
   await store.ensure();
 });

@@ -7,7 +7,7 @@
  * - autoThink 开关与最小间隔仍然生效(防刷屏)。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -19,7 +19,7 @@ let scratch: string;
 let managed: string;
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'hub-reflect-'));
+  scratch = await realpath(await mkdtemp(join(tmpdir(), 'hub-reflect-')));
   managed = join(scratch, 'managed');
   await mkdir(managed, { recursive: true });
 });

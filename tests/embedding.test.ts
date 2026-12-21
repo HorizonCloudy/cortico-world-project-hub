@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EmbeddingClient, type EmbeddingConfig } from '../src/core/embedding.ts';
@@ -14,7 +14,7 @@ let mode: 'ok' | 'fail' = 'ok';
 let dataDir = '';
 
 beforeEach(async () => {
-  dataDir = await mkdtemp(join(tmpdir(), 'hub-embed-'));
+  dataDir = await realpath(await mkdtemp(join(tmpdir(), 'hub-embed-')));
   hits = 0;
   lastBody = null;
   lastHeaders = {};

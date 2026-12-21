@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -13,7 +13,7 @@ const node = (id: string, type: string, value = '') => ({ id, type, value, x: 10
 const graph = () => ({ revision: 0, nodes: [node('a', 'start'), node('b', 'text', 'Hello'), node('c', 'output')], edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }] });
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'hub-blueprint-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'hub-blueprint-')));
   const ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: dir });
   ctx.cfg.managedDirs = [dir];
   reopen = () => new ProjectHubService(ctx);

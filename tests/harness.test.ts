@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HarnessRunner, type HarnessDeps, type HarnessEntry, type HarnessRun } from '../src/core/harness.ts';
@@ -7,7 +7,7 @@ import { HarnessRunner, type HarnessDeps, type HarnessEntry, type HarnessRun } f
 let scratch: string;
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'hub-harness-'));
+  scratch = await realpath(await mkdtemp(join(tmpdir(), 'hub-harness-')));
 });
 afterEach(async () => {
   // 后台落盘可能还排在队列里;Windows 上删目录会撞 ENOTEMPTY,重试几次即可。

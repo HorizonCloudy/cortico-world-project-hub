@@ -14,7 +14,7 @@ let space: ProjectSpace;
 let writes: number;
 
 beforeEach(async () => {
-  base = await mkdtemp(join(tmpdir(), 'hub-space-'));
+  base = await realpath(await mkdtemp(join(tmpdir(), 'hub-space-')));
   root = join(base, 'managed', 'proj');
   await mkdir(root, { recursive: true });
   store = new ProjectStore({ dataDir: join(base, 'data') });

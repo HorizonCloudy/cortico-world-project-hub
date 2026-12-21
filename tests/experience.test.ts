@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -20,7 +20,7 @@ let dataDir: string;
 let store: ExperienceStore;
 
 beforeEach(async () => {
-  dataDir = await mkdtemp(join(tmpdir(), 'hub-exp-'));
+  dataDir = await realpath(await mkdtemp(join(tmpdir(), 'hub-exp-')));
   store = new ExperienceStore({ dataDir });
 });
 
@@ -119,6 +119,20 @@ describe('经验卡', () => {
     expect(selectCards(await store.list(), { text: '提交代码' }).ids[0]).toBe(commit.id);
   });
 
+  it('项目专属卡替代通用卡只影响该项目', async () => {
+    const generic = await store.propose({ ...base(1), title: '通用经验', whenToUse: '任何场景', exitRule: '看结果', scope: 'global' }, 'ai');
+    const local = await store.propose({ ...base(2), title: '项目 A 的经验', whenToUse: 'A 的场景', exitRule: '看结果', scope: 'pa', supersedes: generic.id }, 'ai');
+    await store.setEnabled(generic.id, true);
+    await store.setEnabled(local.id, true);
+    const all = await store.list();
+    expect(selectCards(all, { projectId: 'pa' }).ids).toContain(local.id);
+    expect(selectCards(all, { projectId: 'pa' }).ids).not.toContain(generic.id);
+    expect(selectCards(all, { projectId: 'pb' }).ids).toContain(generic.id);
+    expect(selectCards(all, { projectId: 'pb' }).ids).not.toContain(local.id);
+    await store.setEnabled(local.id, false);
+    expect(selectCards(await store.list(), { projectId: 'pa' }).ids).toContain(generic.id);
+  });
+
   it('被可用新卡替代的旧卡不再注入,历史仍保留', async () => {
     const old = await store.propose(base(1), 'ai');
     await store.setEnabled(old.id, true);
@@ -157,7 +171,7 @@ describe('经验卡', () => {
 
 describe('经验提示的证据闸', () => {
   it('已启用但没有通过评估报告的卡不注入;有通过报告才注入', async () => {
-    const scratch = await mkdtemp(join(tmpdir(), 'hub-exp-hint-'));
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), 'hub-exp-hint-')));
     try {
       const ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: scratch });
       const svc = new ProjectHubService(ctx);

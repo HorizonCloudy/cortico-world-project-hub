@@ -47,6 +47,8 @@ import {
 } from './model.ts';
 import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
 import {
+  AUTO_BEGIN,
+  AUTO_END,
   autoBlock,
   coopanionMd,
   evolutionMd,
@@ -183,6 +185,10 @@ export class ProjectHubService {
   private readonly embeddings: EmbeddingClient;
   /** 挂载时校验出的审计链状态;面板读它。 */
   private auditChain: { ok: boolean; brokenAt?: number; truncated?: boolean } = { ok: true };
+  /** 自动同步队列与失败原因,同一个项目串行、不同项目互不影响。 */
+  private readonly autoSyncQueued = new Set<string>();
+  private readonly autoSyncLoops = new Map<string, Promise<void>>();
+  private readonly autoSyncFailures = new Map<string, string>();
   private readonly ownLog: ServiceLog;
 
   constructor(ctx: WorldContext<ProjectHubConfigSection>, log: ServiceLog = silentLog) {
@@ -643,19 +649,50 @@ export class ProjectHubService {
   async syncProjectDocs(id: string, actor: Actor): Promise<{ updated: string[] }> {
     this.rateLimit();
     const project = await this.store.get(id);
-    const updated = await this.syncDocs(project, { create: true });
-    await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: updated.join(','), result: 'ok' });
-    return { updated };
+    try {
+      const updated = await this.syncDocs(project, { create: true });
+      this.autoSyncFailures.delete(id);
+      await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: updated.join(','), result: 'ok' });
+      return { updated };
+    } catch (error) {
+      this.autoSyncFailures.set(id, error instanceof Error ? error.message : String(error));
+      await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: this.autoSyncFailures.get(id), result: 'error' });
+      throw error;
+    }
   }
 
-  /** 变更后自动同步(由 autoSyncDocs 控制);失败只记日志,不影响主操作。 */
-  private async autoSync(project: Project): Promise<void> {
+  /** 上次自动/手动同步失败的原因(成功后清空);面板用它显示提示与重试入口。 */
+  autoSyncError(projectId: string): string | null {
+    return this.autoSyncFailures.get(projectId) ?? null;
+  }
+
+  /**
+   * 变更后自动同步(由 autoSyncDocs 控制)。
+   * 同一项目的连续请求合并成一条队列:每轮重新读最新项目状态，绝不用排队时的旧快照覆盖新进度;
+   * 失败只记日志并留下原因，不影响主操作。
+   */
+  private async autoSync(projectId: string): Promise<void> {
     if (!this.cfg().autoSyncDocs) return;
-    try {
-      await this.syncDocs(project, { create: false });
-    } catch (error) {
-      this.log.warn(`自动同步项目文档失败:${error instanceof Error ? error.message : String(error)}`);
-    }
+    this.autoSyncQueued.add(projectId);
+    const running = this.autoSyncLoops.get(projectId);
+    if (running) return running;
+    const loop = (async () => {
+      while (this.autoSyncQueued.has(projectId)) {
+        this.autoSyncQueued.delete(projectId);
+        try {
+          const fresh = await this.store.get(projectId);
+          await this.syncDocs(fresh, { create: false });
+          this.autoSyncFailures.delete(projectId);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.autoSyncFailures.set(projectId, message);
+          this.log.warn(`自动同步项目文档失败:${message}`);
+          break;
+        }
+      }
+    })().finally(() => this.autoSyncLoops.delete(projectId));
+    this.autoSyncLoops.set(projectId, loop);
+    await loop;
   }
 
   /**
@@ -668,7 +705,7 @@ export class ProjectHubService {
     reducer: (project: Project) => void,
   ): Promise<Project> {
     const next = await this.store.update(id, meta.expectedRevision, reducer, { actor: meta.actor, action: meta.action });
-    if (meta.sync !== false) await this.autoSync(next);
+    if (meta.sync !== false) await this.autoSync(next.id);
     return next;
   }
 
@@ -679,19 +716,33 @@ export class ProjectHubService {
       ['HANDOFF.md', `# HANDOFF.md · ${project.name}\n\n${autoBlock(handoffBody(project, now))}\n\n## 交接备注\n\n`, handoffBody(project, now)],
     ];
     const updated: string[] = [];
+    const failures: string[] = [];
     for (const [file, initial, body] of targets) {
-      let text: string;
       try {
-        text = (await this.space.read(project, file, { maxChars: 10_000_000 })).text;
+        let text: string;
+        try {
+          text = (await this.space.read(project, file, { maxChars: 10_000_000 })).text;
+        } catch (error) {
+          if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+          if (!opts.create) continue;
+          text = initial;
+        }
+        const next = replaceAutoBlock(text, body);
+        // 内容没变就不写(忽略「更新时间」这一行):不白占每分钟写限额，也不产生无意义的备份。
+        const begin = text.indexOf(AUTO_BEGIN);
+        const end = text.indexOf(AUTO_END);
+        const previous = begin >= 0 && end > begin ? text.slice(begin + AUTO_BEGIN.length, end).trim() : null;
+        const dropTime = (value: string) => value.replace(/^- 更新时间:.*$/m, '');
+        if (previous !== null && dropTime(previous) === dropTime(body.trim())) continue;
+        // 覆盖前的前像与备份由 ProjectSpace 统一处理。
+        await this.space.write(project, file, next, { mode: 'replace', overwriteOk: true });
+        updated.push(file);
       } catch (error) {
-        if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
-        if (!opts.create) continue;
-        text = initial;
+        // 一份写失败不影响另一份同步。
+        failures.push(`${file}: ${error instanceof Error ? error.message : String(error)}`);
       }
-      // 覆盖前的前像与备份由 ProjectSpace 统一处理。
-      await this.space.write(project, file, replaceAutoBlock(text, body), { mode: 'replace', overwriteOk: true });
-      updated.push(file);
     }
+    if (failures.length) throw new Error(`同步失败:${failures.join(';')}`);
     return updated;
   }
 
@@ -1351,9 +1402,15 @@ export class ProjectHubService {
     let vectors: { query: number[]; cards: Map<string, number[]> } | undefined;
     if (text && this.embeddings.available()) {
       // 向量只是加分信号:取不到就退回词法排序,不让注入失败。
-      const cardVectors = await this.embeddings.cardVectors(verified.map((card) => [cardDigest(card), formatCard(card)]));
+      // 缓存按内容摘要返回,selectCards 按卡片 id 查,这里必须换一次键。
+      const byDigest = await this.embeddings.cardVectors(verified.map((card) => [cardDigest(card), formatCard(card)]));
+      const cards = new Map<string, number[]>();
+      for (const card of verified) {
+        const vector = byDigest.get(cardDigest(card));
+        if (vector) cards.set(card.id, vector);
+      }
       const query = (await this.embeddings.embed([text]))?.[0];
-      if (query) vectors = { query, cards: cardVectors };
+      if (query) vectors = { query, cards };
     }
     const selected = selectCards(verified, { code, projectId, text, vectors });
     return selected.text || undefined;
@@ -1368,6 +1425,14 @@ export class ProjectHubService {
   }
 
   async addEvalCase(input: Record<string, unknown>, actor: Actor): Promise<EvalCase[]> {
+    // 用例引用的卡必须真实存在:卡被删除后不能悄悄换成另一张同名卡。
+    const cards = new Set((await this.experience.list()).map((card) => card.id));
+    for (const key of ['expect', 'forbid']) {
+      const ids = Array.isArray(input[key]) ? (input[key] as unknown[]) : [];
+      for (const id of ids) {
+        if (typeof id === 'string' && id && !cards.has(id)) throw new Error(`经验卡不存在:${id}(用例引用的卡已被删除或从未存在)`);
+      }
+    }
     const next = await this.evaluator.addCase(input);
     await this.store.appendAudit({ ts: this.now(), actor, action: 'eval.case.add', result: 'ok' });
     return next;
@@ -1658,6 +1723,8 @@ export class ProjectHubService {
         untrackDoc: () => this.untrackDoc(str(0), str(1), 'human'),
         listBackups: () => this.store.listBackups(),
         listTrash: () => this.store.listTrash(),
+        syncDocs: () => this.syncProjectDocs(str(0), 'human'),
+        syncError: () => ({ error: this.autoSyncError(str(0)) }),
         export: () => this.exportProject(str(0), typeof args[1] === 'string' ? args[1] : undefined, 'human'),
         import: () => this.importProject(str(0), str(1), 'human'),
         activity: () => this.activity(str(0), typeof args[1] === 'number' ? args[1] : 50),

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ToolCallContext, ToolDef } from 'cortico/core/types.ts';
@@ -18,7 +18,7 @@ let tools: Map<string, ToolDef>;
 let ctx: WorldContext<ProjectHubConfigSection>;
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'hub-tools-'));
+  scratch = await realpath(await mkdtemp(join(tmpdir(), 'hub-tools-')));
   managed = join(scratch, 'managed');
   await mkdir(managed, { recursive: true });
   ctx = fakeWorldContext(PROJECT_HUB, { scratchDir: scratch });

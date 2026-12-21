@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PreimageLog } from '../src/core/preimage.ts';
@@ -8,7 +8,7 @@ let dataDir: string;
 let log: PreimageLog;
 
 beforeEach(async () => {
-  dataDir = await mkdtemp(join(tmpdir(), 'hub-preimage-'));
+  dataDir = await realpath(await mkdtemp(join(tmpdir(), 'hub-preimage-')));
   log = new PreimageLog({ dataDir });
 });
 

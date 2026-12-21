@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { HarnessRegistry } from '../src/core/harness-registry.ts';
@@ -11,7 +11,7 @@ let config: { harnesses: HarnessEntryConfig[]; harnessMaxActive?: number; harnes
 let notified: string[] = [];
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'hub-reg-'));
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'hub-reg-')));
   config = { harnesses: [], harnessMaxActive: 2, harnessHealthIntervalSec: 0 };
   notified = [];
   registry = new HarnessRegistry({
