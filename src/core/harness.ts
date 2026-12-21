@@ -10,7 +10,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
-import type { HarnessEntryConfig } from '../config.ts';
+import type { HarnessEntryConfig } from './config.ts';
 import { newId } from './model.ts';
 import { humanOnly } from './errors.ts';
 import { HarnessLedger, type HarnessChannelKind, type HarnessEnvironment, type HarnessRun } from './harness-ledger.ts';

@@ -233,6 +233,39 @@ export function lexicalScore(card: ExperienceCard, query: string): number {
 }
 
 /** 按错误码挑最相关的卡,再按词法相关、净分、新旧排序,最后按 token 预算截断。 */
+/** 这张卡现在能被注入吗:启用、未被可用后继替代、未退休、未过期、作用域匹配。 */
+function injectable(card: ExperienceCard, now: number, superseded: Set<string>, projectId?: string): boolean {
+  return (
+    card.enabled &&
+    !superseded.has(card.id) &&
+    !suggestRetire(card) &&
+    (!card.expiresAt || Date.parse(card.expiresAt) > now) &&
+    (!projectId || card.scope === 'global' || card.scope === projectId)
+  );
+}
+
+/** 排序:错误码命中 → 向量相似度 → 词面相关 → 净分 → 新旧。 */
+function compareCards(
+  a: ExperienceCard,
+  b: ExperienceCard,
+  rank: { code?: string; scores: Map<string, number>; vectors?: SelectOptions['vectors'] },
+): number {
+  const hitA = rank.code && a.errorHints.some((h) => rank.code!.includes(h.code)) ? 1 : 0;
+  const hitB = rank.code && b.errorHints.some((h) => rank.code!.includes(h.code)) ? 1 : 0;
+  if (hitA !== hitB) return hitB - hitA;
+  if (rank.vectors) {
+    const simA = rank.vectors.cards.has(a.id) ? cosine(rank.vectors.query, rank.vectors.cards.get(a.id)!) : -1;
+    const simB = rank.vectors.cards.has(b.id) ? cosine(rank.vectors.query, rank.vectors.cards.get(b.id)!) : -1;
+    if (simA !== simB) return simB - simA;
+  }
+  const lexA = rank.scores.get(a.id) ?? 0;
+  const lexB = rank.scores.get(b.id) ?? 0;
+  if (lexA !== lexB) return lexB - lexA;
+  const net = b.helpful - b.harmful - (a.helpful - a.harmful);
+  // 净分相同时新的优先:旧结论随时间更容易过时。
+  return net !== 0 ? net : Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+}
+
 export function selectCards(cards: readonly ExperienceCard[], opts?: SelectOptions): { text: string; ids: string[] } {
   const budget = opts?.budget ?? EXPERIENCE_LIMITS.injectTokenBudget;
   const now = Date.now();
@@ -242,30 +275,10 @@ export function selectCards(cards: readonly ExperienceCard[], opts?: SelectOptio
       .filter((c) => c.supersedes && c.enabled && !suggestRetire(c) && (!c.expiresAt || Date.parse(c.expiresAt) > now))
       .map((c) => c.supersedes!),
   );
-  const enabled = cards.filter(
-    (c) =>
-      c.enabled &&
-      !superseded.has(c.id) &&
-      !suggestRetire(c) &&
-      (!c.expiresAt || Date.parse(c.expiresAt) > now) &&
-      (!opts?.projectId || c.scope === 'global' || c.scope === opts.projectId),
-  );
-  const ranked = [...enabled].sort((a, b) => {
-    const hitA = opts?.code && a.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
-    const hitB = opts?.code && b.errorHints.some((h) => opts.code!.includes(h.code)) ? 1 : 0;
-    if (hitA !== hitB) return hitB - hitA;
-    if (opts?.vectors) {
-      const simA = opts.vectors.cards.has(a.id) ? cosine(opts.vectors.query, opts.vectors.cards.get(a.id)!) : -1;
-      const simB = opts.vectors.cards.has(b.id) ? cosine(opts.vectors.query, opts.vectors.cards.get(b.id)!) : -1;
-      if (simA !== simB) return simB - simA;
-    }
-    const lexA = opts?.text ? lexicalScore(a, opts.text) : 0;
-    const lexB = opts?.text ? lexicalScore(b, opts.text) : 0;
-    if (lexA !== lexB) return lexB - lexA;
-    const net = b.helpful - b.harmful - (a.helpful - a.harmful);
-    // 净分相同时新的优先:旧结论随时间更容易过时。
-    return net !== 0 ? net : Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
-  });
+  const enabled = cards.filter((c) => injectable(c, now, superseded, opts?.projectId));
+  // 词面分预先算好,排序里不重复计算。
+  const scores = new Map(enabled.map((c) => [c.id, opts?.text ? lexicalScore(c, opts.text) : 0]));
+  const ranked = [...enabled].sort((a, b) => compareCards(a, b, { code: opts?.code, scores, vectors: opts?.vectors }));
   const parts: string[] = [];
   const ids: string[] = [];
   let used = 0;

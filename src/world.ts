@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import type { Language } from 'cortico/core/language.ts';
 import type { ToolDef, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
-import { PROJECT_HUB_CONFIG_GROUP, type ProjectHubConfigSection } from './config.ts';
+import { PROJECT_HUB_CONFIG_GROUP, type ProjectHubConfigSection } from './core/config.ts';
 import { ProjectHubService } from './core/service.ts';
 import { harnessTools } from './tools/harness.ts';
 import { readTools } from './tools/read.ts';

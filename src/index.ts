@@ -3,4 +3,4 @@ import { PROJECT_HUB } from './definition.ts';
 
 export default PROJECT_HUB;
 export { PROJECT_HUB };
-export type { ProjectHubConfigSection } from './config.ts';
+export type { ProjectHubConfigSection } from './core/config.ts';

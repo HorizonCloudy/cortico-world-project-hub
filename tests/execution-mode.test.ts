@@ -12,7 +12,7 @@ import type { ToolCallContext, ToolDef } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
 import { PROJECT_HUB } from '../src/definition.ts';
-import type { HarnessEntryConfig, ProjectHubConfigSection } from '../src/config.ts';
+import type { HarnessEntryConfig, ProjectHubConfigSection } from '../src/core/config.ts';
 import { ProjectHubService } from '../src/core/service.ts';
 import { resolveHarnessArgs } from '../src/core/harness-channel.ts';
 import type { HarnessRun } from '../src/core/harness.ts';

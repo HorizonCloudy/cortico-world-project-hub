@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { promises as fs, realpath as realpathCallback } from 'node:fs';
 import path from 'node:path';
-import { PROJECT_HUB_DEFAULTS } from '../config.ts';
+import { PROJECT_HUB_DEFAULTS } from './config.ts';
 
 export class SandboxError extends Error {
   constructor(message: string) {

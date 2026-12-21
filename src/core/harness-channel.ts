@@ -12,7 +12,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
-import type { HarnessEntryConfig } from '../config.ts';
+import type { HarnessEntryConfig } from './config.ts';
 import type { HarnessLedger, HarnessRun } from './harness-ledger.ts';
 
 const TAIL = 4000;

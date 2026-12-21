@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { HarnessRegistry } from '../src/core/harness-registry.ts';
-import type { HarnessEntryConfig } from '../src/config.ts';
+import type { HarnessEntryConfig } from '../src/core/config.ts';
 
 let dir = '';
 let registry: HarnessRegistry;

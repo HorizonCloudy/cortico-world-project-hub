@@ -3464,29 +3464,30 @@ function bpFrontmatter(text) {
  * - 否则每个 SKILL.md(名字取目录或 frontmatter 的 name)与 agents/*.md 各成一个模块。
  * 正文截断到 4000 字,模块数在导入处另设上限。
  */
-function bpParsePack(entries, packName) {
-  const manifest = entries.find((entry) => /(^|\/)blueprint-pack\.json$/.test(entry.name));
-  if (manifest) {
-    // 有清单就按清单:清单不合法时报错,不静默退回自动发现。
-    let data;
-    try { data = JSON.parse(manifest.text); } catch { throw new Error('blueprint-pack.json 不是合法的 JSON'); }
-    if (!data || data.schema !== 'project-hub/blueprint-pack@1') throw new Error('blueprint-pack.json 的 schema 必须是 project-hub/blueprint-pack@1');
-    const pack = String(data.name || packName).slice(0, 120);
-    const list = Array.isArray(data.modules) ? data.modules : [];
-    if (!list.length) throw new Error('blueprint-pack.json 没有声明任何模块');
-    if (list.length > 400) throw new Error('blueprint-pack.json 的模块超过 400 个');
-    const seen = new Set();
-    return list.map((item, index) => {
-      if (!item || typeof item.name !== 'string' || !item.name.trim()) throw new Error(`modules[${index}] 缺少 name`);
-      const name = item.name.trim().slice(0, 120);
-      if (seen.has(name)) throw new Error(`模块名重复:${name}`);
-      seen.add(name);
-      const params = Array.isArray(item.params) ? item.params.filter((param) => typeof param === 'string') : [];
-      const text = String(item.text || '').slice(0, 4000);
-      for (const param of params) if (!text.includes(`{{${param}}}`)) throw new Error(`模块 ${name}: 正文没有用到 {{${param}}}`);
-      return { name, category: String(item.category || '导入').slice(0, 64), text, params, version: params.length ? 'v2' : 'v1', pack };
-    });
-  }
+/** 清单声明的模块:清单不合法就直接报错，不静默退回自动发现。 */
+function bpParseManifest(manifest, packName) {
+  let data;
+  try { data = JSON.parse(manifest.text); } catch { throw new Error('blueprint-pack.json 不是合法的 JSON'); }
+  if (!data || data.schema !== 'project-hub/blueprint-pack@1') throw new Error('blueprint-pack.json 的 schema 必须是 project-hub/blueprint-pack@1');
+  const pack = String(data.name || packName).slice(0, 120);
+  const list = Array.isArray(data.modules) ? data.modules : [];
+  if (!list.length) throw new Error('blueprint-pack.json 没有声明任何模块');
+  if (list.length > 400) throw new Error('blueprint-pack.json 的模块超过 400 个');
+  const seen = new Set();
+  return list.map((item, index) => {
+    if (!item || typeof item.name !== 'string' || !item.name.trim()) throw new Error(`modules[${index}] 缺少 name`);
+    const name = item.name.trim().slice(0, 120);
+    if (seen.has(name)) throw new Error(`模块名重复:${name}`);
+    seen.add(name);
+    const params = Array.isArray(item.params) ? item.params.filter((param) => typeof param === 'string') : [];
+    const text = String(item.text || '').slice(0, 4000);
+    for (const param of params) if (!text.includes(`{{${param}}}`)) throw new Error(`模块 ${name}: 正文没有用到 {{${param}}}`);
+    return { name, category: String(item.category || '导入').slice(0, 64), text, params, version: params.length ? 'v2' : 'v1', pack };
+  });
+}
+
+/** 自动发现:每个 SKILL.md 与 agents/*.md 各成一个模块。 */
+function bpParseMarkdowns(entries, packName) {
   const modules = [];
   for (const entry of entries) {
     if (!/\.md$/i.test(entry.name)) continue;
@@ -3502,6 +3503,11 @@ function bpParsePack(entries, packName) {
     modules.push({ name, category: category.slice(0, 64), text: String(entry.text).slice(0, 4000), pack: packName });
   }
   return modules;
+}
+
+function bpParsePack(entries, packName) {
+  const manifest = entries.find((entry) => /(^|\/)blueprint-pack\.json$/.test(entry.name));
+  return manifest ? bpParseManifest(manifest, packName) : bpParseMarkdowns(entries, packName);
 }
 
 function mountBlueprint(ctx) {

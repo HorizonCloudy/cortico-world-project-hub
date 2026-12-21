@@ -11,7 +11,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { WorldHost } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
-import { PROJECT_HUB_CONFIG_GROUP, PROJECT_HUB_DEFAULTS, type ExecutionMode, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
+import { PROJECT_HUB_CONFIG_GROUP, PROJECT_HUB_DEFAULTS, type ExecutionMode, type HarnessEntryConfig, type ProjectHubConfigSection } from './config.ts';
 import { DocMonitor, type DocChange, type TrackedDoc } from './docs.ts';
 import { EmbeddingClient } from './embedding.ts';
 import { ForgeError, humanOnly } from './errors.ts';

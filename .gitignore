@@ -8,3 +8,5 @@ dist/
 .archify/**/*.finalize-summary.json
 .archify/**/*.browser-check.json
 .archify/**/*.delivery.json
+.archify/**/candidate.json
+.archify/code-analysis-*/

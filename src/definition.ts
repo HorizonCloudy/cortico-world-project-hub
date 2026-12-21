@@ -1,5 +1,5 @@
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
-import { projectHubDefaults, type ProjectHubConfigSection } from './config.ts';
+import { projectHubDefaults, type ProjectHubConfigSection } from './core/config.ts';
 import { PROJ_EVENT_DECLS, PROJ_TOOL_DECLS, PROJ_TOOL_SUMMARIES } from './tools/decls.ts';
 import { ProjectHubWorld } from './world.ts';
 

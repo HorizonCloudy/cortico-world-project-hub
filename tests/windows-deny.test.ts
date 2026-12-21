@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
-import { PROJECT_HUB_DEFAULTS, type ProjectHubConfigSection } from '../src/config.ts';
+import { PROJECT_HUB_DEFAULTS, type ProjectHubConfigSection } from '../src/core/config.ts';
 import type { Project } from '../src/core/model.ts';
 import { Sandbox, SandboxError, samePath } from '../src/core/sandbox.ts';
 import { ProjectHubService } from '../src/core/service.ts';

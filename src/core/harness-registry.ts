@@ -2,7 +2,7 @@
  * Harness 治理:白名单条目归一化、静态可用性探测(带缓存与周期扫描)、失败熔断、PATH 搜索。
  * 只做策略与状态;真正执行在 harness.ts 的通道里。
  */
-import type { HarnessEntryConfig } from '../config.ts';
+import type { HarnessEntryConfig } from './config.ts';
 import { resolveCommand, type HarnessEntry } from './harness.ts';
 import { isTerminalStatus, type HarnessRun } from './harness-ledger.ts';
 import { cleanText } from './model.ts';

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
 import { PROJECT_HUB } from '../src/definition.ts';
-import type { ProjectHubConfigSection } from '../src/config.ts';
+import type { ProjectHubConfigSection } from '../src/core/config.ts';
 import { ProjectHubService } from '../src/core/service.ts';
 import type { Project } from '../src/core/model.ts';
 
