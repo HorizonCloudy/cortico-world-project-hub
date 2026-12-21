@@ -14,8 +14,9 @@ import type { WorldContext } from 'cortico/world.ts';
 import { PROJECT_HUB_CONFIG_GROUP, PROJECT_HUB_DEFAULTS, type ExecutionMode, type HarnessEntryConfig, type ProjectHubConfigSection } from '../config.ts';
 import { DocMonitor, type DocChange, type TrackedDoc } from './docs.ts';
 import { EmbeddingClient } from './embedding.ts';
-import { ForgeError } from './errors.ts';
+import { ForgeError, humanOnly } from './errors.ts';
 import { HarnessRunner, resolveCommand, type HarnessEntry, type HarnessRun } from './harness.ts';
+import { HarnessRegistry, type HarnessHealth } from './harness-registry.ts';
 import { isTerminalStatus } from './harness-ledger.ts';
 import { Blueprints } from './blueprint.ts';
 import { HarnessReceiptSink } from './harness-receipts.ts';
@@ -87,37 +88,6 @@ export const PANEL_ALIASES: Readonly<Record<string, string>> = {
 };
 
 const silentLog: ServiceLog = { info() {}, warn() {}, error() {} };
-
-/** 一个 Harness(或 cognition 通道)的静态可用性。 */
-export interface HarnessHealth {
-  id: string;
-  label: string;
-  command: string;
-  ok: boolean;
-  resolved?: string;
-  reason?: string;
-}
-
-/**
- * 自动搜索时认识的 Agent CLI(只查 PATH,不执行)。
- * 参数是本机实测过的无头调用(claude -p、codex exec、gemini -p、opencode run、dsh --profile headless);
- * stdin 表示该 CLI 能从 stdin 读提示词,否则用 {prompt} 把提示词当参数传。没装的那些登记后请在面板里核对参数。
- */
-const KNOWN_HARNESS_COMMANDS: ReadonlyArray<{ command: string; label: string; args: string[]; stdin: boolean }> = [
-  { command: 'claude', label: 'Claude Code', args: ['-p'], stdin: true },
-  { command: 'codex', label: 'Codex CLI', args: ['exec'], stdin: true },
-  { command: 'gemini', label: 'Gemini CLI', args: ['-p', '{prompt}'], stdin: false },
-  { command: 'aider', label: 'Aider', args: ['--message', '{prompt}'], stdin: false },
-  { command: 'opencode', label: 'OpenCode', args: ['run', '{prompt}'], stdin: false },
-  { command: 'goose', label: 'Goose', args: [], stdin: true },
-  { command: 'qwen', label: 'Qwen Code', args: ['-p', '{prompt}'], stdin: false },
-  { command: 'cursor-agent', label: 'Cursor Agent', args: ['-p'], stdin: true },
-  { command: 'copilot', label: 'GitHub Copilot CLI', args: ['-p'], stdin: true },
-  { command: 'crush', label: 'Crush', args: [], stdin: true },
-  { command: 'zcode', label: 'ZCode', args: [], stdin: true },
-  { command: 'dsh', label: 'DeepSeek Harness', args: ['--profile', 'headless'], stdin: true },
-  { command: 'deepseek', label: 'DeepSeek Harness', args: ['--profile', 'headless'], stdin: true },
-];
 
 export interface DocReadResult {
   projectId: string;
@@ -207,6 +177,8 @@ export class ProjectHubService {
   /** 回执管线:串行落盘、可等待;停机前必须 flush。 */
   private readonly blueprints: Blueprints;
   private readonly receipts: HarnessReceiptSink;
+  /** Harness 治理:白名单、健康探测、熔断、发现。 */
+  private readonly harnesses: HarnessRegistry;
   /** 经验卡的向量检索(本地 Ollama 或云 API);失败时自动退回词法排序。 */
   private readonly embeddings: EmbeddingClient;
   /** 挂载时校验出的审计链状态;面板读它。 */
@@ -217,6 +189,12 @@ export class ProjectHubService {
     this.ctx = ctx;
     this.ownLog = log;
     this.store = new ProjectStore({ dataDir: ctx.dataDir });
+    this.harnesses = new HarnessRegistry({
+      config: () => this.cfg(),
+      log: (message) => this.log.warn(message),
+      notify: (text) => { void this.push('project-hub.harness-health', text, { trigger: 'debounce', origin: 'internal', senderKey: this.ctx.id }); },
+      cognitionAvailable: () => this.cognitionAvailable(),
+    });
     this.blueprints = new Blueprints(this, this.store.root, (msg) => this.log.warn(msg));
     this.experience = new ExperienceStore({ dataDir: ctx.dataDir });
     this.embeddings = new EmbeddingClient({
@@ -251,7 +229,7 @@ export class ProjectHubService {
     this.runs = new HarnessRunner({
       runsFile: path.join(ctx.dataDir, 'project-hub', 'harness', 'runs.json'),
       logDir: path.join(ctx.dataDir, 'project-hub', 'harness', 'logs'),
-      entries: () => this.harnessEntries(),
+      entries: () => this.harnesses.entries(),
       requireApproval: () => this.cfg().harnessRequireApproval !== false,
       timeoutMs: () => this.cfg().harnessTimeoutMs,
       maxOutputBytes: () => this.cfg().harnessMaxOutputBytes,
@@ -325,7 +303,7 @@ export class ProjectHubService {
     await this.receipts.flush();
     // 租约清理不再藏在状态查询里,由这个定时器驱动(unmount 时随 shutdown 停止)。
     this.blueprints.start();
-    this.scheduleHealthSweep();
+    this.harnesses.start();
     this.runs.startLeaseSweep();
     this.docs.start();
     const notice = interrupted
@@ -340,7 +318,7 @@ export class ProjectHubService {
 
   async unmount(): Promise<void> {
     this.docs.stop();
-    if (this.healthTimer) { clearTimeout(this.healthTimer); this.healthTimer = undefined; }
+    this.harnesses.stop();
     await this.blueprints.stop();
     await this.runs.shutdown();
     // 停机时 interruptRunning 排入的终态回执必须落盘后才能让宿主退出。
@@ -373,92 +351,8 @@ export class ProjectHubService {
     }
   }
 
-  /**
-   * 熔断计数:连续 failed 达到 3 次就冷却 5 分钟;成功清零,取消/中断不算失败。
-   * 只活在进程内:重启后重新计数。
-   */
-  private readonly harnessFailures = new Map<string, { streak: number; until: number }>();
-
-  private noteHarnessOutcome(run: HarnessRun): void {
-    if (!isTerminalStatus(run.status)) return;
-    if (run.status === 'cancelled' || run.status === 'interrupted') return;
-    if (run.status === 'succeeded') {
-      this.harnessFailures.delete(run.harnessId);
-      return;
-    }
-    const previous = this.harnessFailures.get(run.harnessId) ?? { streak: 0, until: 0 };
-    const streak = previous.streak + 1;
-    this.harnessFailures.set(run.harnessId, { streak, until: streak >= 3 ? Date.now() + 5 * 60_000 : previous.until });
-  }
-
-  private healthSnapshot: { at: number; entries: HarnessHealth[] } | null = null;
-  private healthTimer?: ReturnType<typeof setTimeout>;
-
-  /** 探测全部 Harness 与 cognition 通道;只做静态检查,不执行任何命令。 */
-  private async probeHarnesses(): Promise<HarnessHealth[]> {
-    const out: HarnessHealth[] = [];
-    for (const entry of this.harnessEntries()) {
-      const resolved = await resolveCommand(entry.command);
-      out.push({ id: entry.id, label: entry.label, command: entry.command, ok: !!resolved, ...(resolved ? { resolved } : { reason: '命令找不到(PATH 上没有,或路径不存在)' }) });
-    }
-    const cognition = this.cognitionAvailable();
-    out.push({ id: 'cognition', label: '宿主认知通道', command: '(host)', ok: cognition, ...(cognition ? {} : { reason: '当前部署没有 host.cognition' }) });
-    return out;
-  }
-
-  /**
-   * 健康度:默认用缓存(一个扫描周期内不重复探测),fresh 时重新探测。
-   * 只读静态探测,不执行命令。
-   */
-  async harnessHealth(opts?: { fresh?: boolean }): Promise<HarnessHealth[]> {
-    const ttl = Math.max(5, Math.max(0, Number(this.cfg().harnessHealthIntervalSec) || 0)) * 1000;
-    if (!opts?.fresh && this.healthSnapshot && Date.now() - this.healthSnapshot.at < ttl) return this.healthSnapshot.entries.map((entry) => ({ ...entry }));
-    const entries = await this.probeHarnesses();
-    this.healthSnapshot = { at: Date.now(), entries };
-    return entries.map((entry) => ({ ...entry }));
-  }
-
-  /** 周期扫描:只在可用性变化时推事件(第一次扫描只建立基线)。 */
-  async sweepHarnessHealth(): Promise<void> {
-    const previous = new Map((this.healthSnapshot?.entries ?? []).map((entry) => [entry.id, entry.ok]));
-    const entries = await this.harnessHealth({ fresh: true });
-    const changed = entries.filter((entry) => previous.has(entry.id) && previous.get(entry.id) !== entry.ok);
-    if (!changed.length) return;
-    const text = changed.map((entry) => `${entry.label}(${entry.id}):${entry.ok ? '恢复可用' : `不可用${entry.reason ? `,${entry.reason}` : ''}`}`).join(';');
-    await this.push('project-hub.harness-health', `Harness 可用性变化:${text}`, { trigger: 'debounce', origin: 'internal', senderKey: this.ctx.id });
-  }
-
-  /** 按配置的间隔排下一次扫描;0 关闭。每次重读配置,热改后下一轮自动跟上。 */
-  private scheduleHealthSweep(): void {
-    if (this.healthTimer) clearTimeout(this.healthTimer);
-    const sec = Math.max(0, Number(this.cfg().harnessHealthIntervalSec) || 0);
-    this.healthTimer = sec > 0
-      ? setTimeout(() => {
-          void this.sweepHarnessHealth()
-            .catch(() => {})
-            .finally(() => this.scheduleHealthSweep());
-        }, sec * 1000)
-      : undefined;
-  }
-
-  /**
-   * 在 PATH 上找已知的 Agent CLI(只解析,不执行),排除已登记的命令。
-   * 每个候选带它自己的无头调用参数与是否走 stdin。
-   */
-  async discoverHarnesses(): Promise<Array<{ id: string; label: string; command: string; resolved: string; args: string[]; stdinPrompt: boolean }>> {
-    const existing = new Set(this.harnessEntries().flatMap((entry) => [entry.command.toLowerCase(), entry.id.toLowerCase()]));
-    const out: Array<{ id: string; label: string; command: string; resolved: string; args: string[]; stdinPrompt: boolean }> = [];
-    for (const item of KNOWN_HARNESS_COMMANDS) {
-      if (existing.has(item.command.toLowerCase())) continue;
-      const resolved = await resolveCommand(item.command);
-      if (!resolved || existing.has(resolved.toLowerCase())) continue;
-      out.push({ id: item.command, label: item.label, command: item.command, resolved, args: [...item.args], stdinPrompt: item.stdin });
-    }
-    return out;
-  }
-
   private emitHarness(run: HarnessRun): void {
-    this.noteHarnessOutcome(run);
+    this.harnesses.noteOutcome(run);
     // 执行回执:started(自我审核)与终态由回执管线统一落盘,停机前会 flush。
     this.receipts.handle(run);
     if (run.status === 'pending-approval') {
@@ -613,7 +507,7 @@ export class ProjectHubService {
 
   /** 在纳管目录下新建项目文件夹并登记(人类专属)。 */
   async createProject(input: { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, actor: Actor): Promise<Project> {
-    if (actor !== 'human') throw new Error('新建或加入项目只能由人类在面板操作');
+    if (actor !== 'human') throw humanOnly('新建或加入项目只能由人类在面板操作');
     const parent = await this.sandbox().resolveProjectRoot(String(input.parentDir ?? ''));
     const folder = sanitizeFolder(String(input.folder ?? '') || String(input.name ?? ''));
     const target = path.join(parent, folder);
@@ -637,7 +531,7 @@ export class ProjectHubService {
 
   /** 把一个已存在的目录登记为项目(人类专属)。 */
   async joinProject(input: { name: unknown; summary?: unknown; rootDir: unknown; tags?: unknown }, actor: Actor): Promise<Project> {
-    if (actor !== 'human') throw new Error('新建或加入项目只能由人类在面板操作');
+    if (actor !== 'human') throw humanOnly('新建或加入项目只能由人类在面板操作');
     const real = await this.sandbox().resolveProjectRoot(String(input.rootDir ?? ''));
     await this.assertDirectoryUnclaimed(real);
     const project = await this.store.create(this.buildProject({ ...input, rootDir: real }));
@@ -651,7 +545,7 @@ export class ProjectHubService {
     actor: Actor,
     expectedRevision?: number,
   ): Promise<Project> {
-    if (patch.status === 'archived' && actor !== 'human') throw new Error('归档项目只能由人类在面板操作');
+    if (patch.status === 'archived' && actor !== 'human') throw humanOnly('归档项目只能由人类在面板操作');
     return this.mutate(id, { actor, action: 'project.update', expectedRevision }, (project) => {
       if (patch.name !== undefined) project.name = cleanText(patch.name, LIMITS.name, '项目名');
       if (patch.summary !== undefined) project.summary = cleanText(patch.summary, LIMITS.summary, '项目摘要', { allowEmpty: true });
@@ -675,7 +569,7 @@ export class ProjectHubService {
 
   /** 人类专属:把一个已存在、且位于纳管根内的目录加入项目。 */
   async addProjectDirectory(projectId: string, dirPath: unknown, actor: Actor, label?: unknown): Promise<Project> {
-    if (actor !== 'human') throw new Error('项目目录只能由人类在面板修改');
+    if (actor !== 'human') throw humanOnly('项目目录只能由人类在面板修改');
     const raw = String(dirPath ?? '').trim();
     if (!raw) throw new Error('目录路径不能为空');
     // 不因为调用方说它是项目目录就信任:必须存在、是目录、realpath 在某个纳管根内。
@@ -694,7 +588,7 @@ export class ProjectHubService {
 
   /** 人类专属:移除项目的一个附加目录;主目录不能移除。 */
   async removeProjectDirectory(projectId: string, dirId: unknown, actor: Actor): Promise<Project> {
-    if (actor !== 'human') throw new Error('项目目录只能由人类在面板修改');
+    if (actor !== 'human') throw humanOnly('项目目录只能由人类在面板修改');
     const id = String(dirId ?? '').trim();
     if (!id) throw new Error('目录 id 不能为空');
     // 审计 detail 要带上清掉的登记数,而这个数只有在锁内改完项目才知道:
@@ -1030,7 +924,7 @@ export class ProjectHubService {
     actor: Actor,
   ): Promise<Project> {
     if (patch.status !== undefined && !['draft', 'review'].includes(String(patch.status))) {
-      throw new Error('提案的通过/驳回只能由人类走审批(面板的通过/驳回按钮),update 只改 draft/review');
+      throw humanOnly('提案的通过/驳回只能由人类走审批(面板的通过/驳回按钮),update 只改 draft/review');
     }
     return this.store.update(
       id,
@@ -1042,7 +936,7 @@ export class ProjectHubService {
         if (actor !== 'human' && !['draft', 'review'].includes(proposal.status)) {
           const blocked = Object.keys(patch).filter((k) => (patch as Record<string, unknown>)[k] !== undefined && k !== 'metrics');
           if (blocked.length) {
-            throw new Error(`提案已提交审批或已通过,${blocked.join('、')}只能由人类修改;AI 只能更新指标(metrics)`);
+            throw humanOnly(`提案已提交审批或已通过,${blocked.join('、')}只能由人类修改;AI 只能更新指标(metrics)`);
           }
         }
         if (patch.title !== undefined) proposal.title = cleanText(patch.title, LIMITS.title, '提案标题');
@@ -1066,7 +960,7 @@ export class ProjectHubService {
   }
 
   async decideProposal(id: string, proposalId: string, outcome: 'approved' | 'rejected', summary: string, actor: Actor): Promise<Project> {
-    if (actor !== 'human') throw new Error('只有人类可以审批提案');
+    if (actor !== 'human') throw humanOnly('只有人类可以审批提案');
     return this.store.update(
       id,
       undefined,
@@ -1104,7 +998,7 @@ export class ProjectHubService {
     metrics: string | undefined,
     actor: Actor,
   ): Promise<Project> {
-    if (actor !== 'human') throw new Error('提案裁决只能由人类操作');
+    if (actor !== 'human') throw humanOnly('提案裁决只能由人类操作');
     if (!isVerdict(verdict)) throw new Error('verdict 只能是 pass、partial、fail 或 rolled_back');
     return this.store.update(
       id,
@@ -1271,7 +1165,7 @@ export class ProjectHubService {
   }
 
   async importProject(id: string, rel: string, actor: Actor): Promise<Project> {
-    if (actor !== 'human') throw new Error('导入会替换项目内容,只能由人类在面板操作');
+    if (actor !== 'human') throw humanOnly('导入会替换项目内容,只能由人类在面板操作');
     const project = await this.store.get(id);
     const file = await this.space.read(project, rel, { maxChars: this.cfg().maxFileBytes });
     let data: unknown;
@@ -1308,7 +1202,7 @@ export class ProjectHubService {
   // -------------------------------------------------------------------------
 
   async addManagedDir(dir: string, actor: Actor): Promise<{ managedDirs: string[] }> {
-    if (actor !== 'human') throw new Error('纳管目录只能由人类在面板修改');
+    if (actor !== 'human') throw humanOnly('纳管目录只能由人类在面板修改');
     const raw = String(dir ?? '').trim();
     if (!raw) throw new Error('目录路径不能为空');
     let real: string;
@@ -1328,7 +1222,7 @@ export class ProjectHubService {
   }
 
   async removeManagedDir(dir: string, actor: Actor): Promise<{ managedDirs: string[]; affectedProjects: ProjectSummary[] }> {
-    if (actor !== 'human') throw new Error('纳管目录只能由人类在面板修改');
+    if (actor !== 'human') throw humanOnly('纳管目录只能由人类在面板修改');
     const target = normalizePath(String(dir ?? ''));
     const current = this.cfg().managedDirs ?? [];
     const next = current.filter((d) => normalizePath(d) !== target);
@@ -1346,37 +1240,13 @@ export class ProjectHubService {
     return { managedDirs: next, affectedProjects: affected };
   }
 
+  /** 白名单条目的归一化(含禁用检查,与注册表同一实现)。 */
   normalizeHarnessEntry(raw: unknown): HarnessEntry {
-    const o = (raw ?? {}) as Record<string, unknown>;
-    const id = cleanText(o.id, 31, 'Harness id');
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new Error('Harness id 只能是小写字母、数字与连字符');
-    if (id === 'cognition') throw new Error("'cognition' 是内置通道名,不能用作外部 Harness id");
-    const command = cleanText(o.command, 300, 'command');
-    if (/[\r\n]/.test(command)) throw new Error('command 不能含换行');
-    const args = Array.isArray(o.args) ? o.args.map((a, i) => cleanText(a, 1000, `args[${i}]`, { allowEmpty: true })) : [];
-    if (args.length > 50) throw new Error('args 最多 50 项');
-    this.assertHarnessAllowed(id, command, args);
-    const clamp = (value: unknown, max: number): number => {
-      const n = Number(value);
-      return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), max) : 0;
-    };
-    return {
-      id,
-      label: cleanText(o.label ?? id, 80, 'label'),
-      command,
-      args,
-      cwd: o.cwd === 'managed' ? 'managed' : 'project',
-      timeoutMs: clamp(o.timeoutMs, 3600000),
-      maxOutputBytes: clamp(o.maxOutputBytes, 10485760),
-      envAllow: Array.isArray(o.envAllow)
-        ? o.envAllow.map(String).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n)).slice(0, 30)
-        : [],
-      stdinPrompt: o.stdinPrompt !== false,
-    };
+    return this.harnesses.normalize(raw);
   }
 
   async addHarness(raw: unknown, actor: Actor): Promise<HarnessEntry[]> {
-    if (actor !== 'human') throw new Error('Harness 白名单只能由人类在面板修改');
+    if (actor !== 'human') throw humanOnly('Harness 白名单只能由人类在面板修改');
     const entry = this.normalizeHarnessEntry(raw);
     const current = this.cfg().harnesses ?? [];
     if (current.some((h) => h.id === entry.id)) throw new Error(`Harness id 已存在:${entry.id}`);
@@ -1387,7 +1257,7 @@ export class ProjectHubService {
   }
 
   async removeHarness(id: string, actor: Actor): Promise<HarnessEntry[]> {
-    if (actor !== 'human') throw new Error('Harness 白名单只能由人类在面板修改');
+    if (actor !== 'human') throw humanOnly('Harness 白名单只能由人类在面板修改');
     const current = this.cfg().harnesses ?? [];
     const next = current.filter((h) => h.id !== id);
     if (next.length === current.length) throw new Error(`Harness 不存在:${id}`);
@@ -1396,31 +1266,23 @@ export class ProjectHubService {
     return next;
   }
 
-  /**
-   * 禁止的 Harness(自我进化 World)。这是防误配,不是对抗性控制:改名目录、包装脚本、
-   * `node -e` 都能绕过;真正的边界是人类白名单与被委派 Harness 自己的运行环境隔离。
-   */
-  private assertHarnessAllowed(id: string, command: string, args: string[]): void {
-    if (/self[-_ ]?evolution/i.test(`${id} ${command} ${args.join(' ')}`)) {
-      throw new Error('自我进化 World(cortico-world-self-evolution)绝对不用,不能配置为 Harness');
-    }
-  }
-
-  /** 白名单统一入口:从配置读出的条目都过一遍归一化;坏条目剔除并告警,不让整张白名单失效。 */
-  private harnessEntries(): HarnessEntry[] {
-    const out: HarnessEntry[] = [];
-    for (const raw of this.cfg().harnesses ?? []) {
-      try {
-        out.push(this.normalizeHarnessEntry(raw));
-      } catch (error) {
-        this.log.warn(`忽略一个不合法的 Harness 条目:${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    return out;
-  }
-
   listHarnesses(): HarnessEntry[] {
-    return this.harnessEntries();
+    return this.harnesses.list();
+  }
+
+  /** 只读健康探测(带缓存):白名单命令能否解析,以及 cognition 通道是否可用。 */
+  async harnessHealth(opts?: { fresh?: boolean }): Promise<HarnessHealth[]> {
+    return this.harnesses.health(opts);
+  }
+
+  /** 立即扫描一次(测试与手动触发用);可用性变化时由注册表通知推事件。 */
+  async sweepHarnessHealth(): Promise<void> {
+    return this.harnesses.sweep();
+  }
+
+  /** 在 PATH 上找已知的 Agent CLI(只解析,不执行)。 */
+  async discoverHarnesses(): Promise<Array<{ id: string; label: string; command: string; resolved: string; args: string[]; stdinPrompt: boolean }>> {
+    return this.harnesses.discover();
   }
 
   /** 宿主 Persona 是否提供了 host.cognition 通道。 */
@@ -1444,7 +1306,7 @@ export class ProjectHubService {
   }
 
   async setExperienceEnabled(id: string, enabled: boolean, actor: Actor, opts?: { force?: boolean; reason?: string }): Promise<ExperienceCard> {
-    if (actor !== 'human') throw new Error('启用或停用经验卡只能由人类在面板操作');
+    if (actor !== 'human') throw humanOnly('启用或停用经验卡只能由人类在面板操作');
     if (enabled) {
       const report = await this.evaluator.report(id);
       if (!report) throw new Error('启用前先跑评估(proj_eval_run):没有机器证据');
@@ -1467,7 +1329,7 @@ export class ProjectHubService {
   }
 
   async removeExperience(id: string, actor: Actor): Promise<void> {
-    if (actor !== 'human') throw new Error('删除经验卡只能由人类在面板操作');
+    if (actor !== 'human') throw humanOnly('删除经验卡只能由人类在面板操作');
     await this.experience.remove(id);
     await this.store.appendAudit({ ts: this.now(), actor: 'human', action: 'experience.remove', detail: id, result: 'ok' });
   }
@@ -1533,7 +1395,7 @@ export class ProjectHubService {
 
   /** 人类专属:撤销一次写入(撤销前会把现场记成新前像,所以可再撤销)。 */
   async undoWrite(id: string, actor: Actor): Promise<{ restoredTo: string; redoId?: string }> {
-    if (actor !== 'human') throw new Error('撤销写入只能由人类在面板操作');
+    if (actor !== 'human') throw humanOnly('撤销写入只能由人类在面板操作');
     const result = await this.preimages.undo(id);
     await this.store.appendAudit({ ts: this.now(), actor: 'human', action: 'doc.undo', detail: `${id}:${result.restoredTo}`, result: 'ok' });
     return result;
@@ -1604,15 +1466,11 @@ export class ProjectHubService {
     if (input.todoId && project && !project.todos.some((t) => t.id === input.todoId)) {
       throw new Error(`任务不存在:${input.todoId}`);
     }
-    const breaker = this.harnessFailures.get(input.harnessId);
-    if (breaker && breaker.until > Date.now()) {
-      const minutes = Math.max(1, Math.ceil((breaker.until - Date.now()) / 60000));
-      throw new Error(`Harness ${input.harnessId} 最近连续失败 ${breaker.streak} 次,冷却中;约 ${minutes} 分钟后可再试。检查它的命令与依赖,或改用别的 Harness`);
-    }
+    this.harnesses.checkBreaker(input.harnessId);
     if (actor !== 'human') {
       this.rateLimit();
       const active = this.runs.activeCount();
-      const limit = Math.max(1, Number(this.cfg().harnessMaxActive) || 8);
+      const limit = this.harnesses.maxActive();
       if (active >= limit) {
         throw await this.denial(
           actor,

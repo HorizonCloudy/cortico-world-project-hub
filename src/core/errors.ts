@@ -26,6 +26,11 @@ export class ForgeError extends Error {
   }
 }
 
+/** 人类专属操作的统一拒绝:code 在抛出点就定下来,不靠文案被正则猜中。 */
+export function humanOnly(message: string): ForgeError {
+  return new ForgeError('PROJECT_HUMAN_ONLY', message, '请人类在「项目与提案」面板里完成这一步');
+}
+
 /** 把错误映射成稳定的 code + 可执行的下一步;未知错误给通用兜底。 */
 export function classifyError(error: unknown): ForgeErrorPayload {
   if (error instanceof ForgeError) return { code: error.code, message: error.message, nextAction: error.nextAction };
@@ -39,9 +44,7 @@ export function classifyError(error: unknown): ForgeErrorPayload {
   if (error instanceof ExperienceError) {
     return { code: 'PROJECT_EXPERIENCE_INVALID', message, nextAction: '按经验卡的字段与上限要求修正后重试' };
   }
-  if (/只能由人类|只有人类/.test(message)) {
-    return { code: 'PROJECT_HUMAN_ONLY', message, nextAction: '请人类在「项目与提案」面板里完成这一步' };
-  }
+  // 人类专属操作的拒绝用 humanOnly() 在抛出点直接给 ForgeError,不再按文案猜。
   if (/已登记/.test(message)) {
     return { code: 'PROJECT_ALREADY_REGISTERED', message, nextAction: '用 proj_list 找到已有项目,或换一个目录' };
   }

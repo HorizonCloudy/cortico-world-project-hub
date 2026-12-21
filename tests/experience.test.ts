@@ -134,9 +134,8 @@ describe('经验卡', () => {
   });
 
   it('内容相同的卡换个标题也不重复收', async () => {
-    const card = await store.propose(base(1), 'ai');
+    await store.propose(base(1), 'ai');
     await expect(store.propose({ ...base(1), title: '换个标题' }, 'ai')).rejects.toThrow(/内容相同/);
-    expect(card.digest).toBeTruthy();
     await expect(store.propose({ ...base(1), title: '另一条经验', whenToUse: '另一个场景' }, 'ai')).resolves.toBeTruthy();
   });
 

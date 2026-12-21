@@ -37,8 +37,6 @@ export interface ExperienceCard {
   expiresAt?: string;
   /** 来源(证据出处,如审计条目或 Harness 运行 id)。 */
   source?: string;
-  /** 内容摘要(内容寻址):同内容的卡不重复收,也便于以后的包继承。 */
-  digest?: string;
   /** 只有人类能改。 */
   enabled: boolean;
   uses: number;
@@ -126,8 +124,6 @@ export function parseCard(raw: unknown): ExperienceCard {
   if (supersedes) card.supersedes = supersedes;
   const source = o.source === undefined || o.source === null || o.source === '' ? undefined : str(o.source, 'source', 200);
   if (source) card.source = source;
-  const digest = o.digest === undefined || o.digest === null || o.digest === '' ? undefined : str(o.digest, 'digest', 64);
-  if (digest) card.digest = digest;
   if (o.expiresAt !== undefined && o.expiresAt !== null && o.expiresAt !== '') {
     const expiresAt = str(o.expiresAt, 'expiresAt', 64);
     if (Number.isNaN(Date.parse(expiresAt))) throw new ExperienceError('expiresAt 不是合法时间');
@@ -364,10 +360,9 @@ export class ExperienceStore {
     if (cards.some((c) => c.title === card.title)) throw new ExperienceError(`已有同名经验卡:${card.title}`);
     // 内容寻址:同样的经验换个标题也不重复收(也为以后跨部署继承留一个稳定标识)。
     const digest = cardDigest(card);
-    if (cards.some((c) => (c.digest ?? cardDigest(c)) === digest)) {
+    if (cards.some((c) => cardDigest(c) === digest)) {
       throw new ExperienceError('已存在内容相同的经验卡:请引用或替代旧卡,不要重复提议');
     }
-    card.digest = digest;
     await this.write(card);
     void actor;
     return card;

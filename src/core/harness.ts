@@ -12,6 +12,7 @@ import path from 'node:path';
 import type { CognitionHost } from 'cortico/core/types.ts';
 import type { HarnessEntryConfig } from '../config.ts';
 import { newId } from './model.ts';
+import { humanOnly } from './errors.ts';
 import { HarnessLedger, type HarnessChannelKind, type HarnessEnvironment, type HarnessRun } from './harness-ledger.ts';
 import {
   CliChannel,
@@ -289,7 +290,7 @@ export class HarnessRunner {
 
   /** 人类批准一条待审运行并启动它。expectedRev 是面板渲染时看到的修订号,过期即拒。 */
   async approve(id: string, actor: 'human', expectedRev?: number): Promise<HarnessRun> {
-    if (actor !== 'human') throw new Error('只有人类可以批准 Harness 运行');
+    if (actor !== 'human') throw humanOnly('只有人类可以批准 Harness 运行');
     const pending = this.ledger.get(id);
     const entry = this.deps.entries().find((e) => e.id === pending.harnessId);
     if (!entry) throw new Error('该 Harness 已从白名单移除,无法执行');
@@ -317,7 +318,7 @@ export class HarnessRunner {
   }
 
   async deny(id: string, actor: 'human'): Promise<HarnessRun> {
-    if (actor !== 'human') throw new Error('只有人类可以拒绝 Harness 运行');
+    if (actor !== 'human') throw humanOnly('只有人类可以拒绝 Harness 运行');
     const run = this.ledger.get(id);
     if (run.status !== 'pending-approval') throw new Error(`运行不在待审批状态:${run.status}`);
     await this.ledger.finish(run, { status: 'cancelled', error: '被人类拒绝' });
