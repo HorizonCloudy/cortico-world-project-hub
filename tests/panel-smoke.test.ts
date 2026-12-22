@@ -268,6 +268,26 @@ describe('面板渲染冒烟', () => {
     expect(f.calls.some((c) => c.method === 'list')).toBe(true);
   });
 
+  it.each([
+    ['approved', '终稿'],
+    ['draft', '并行提案'],
+    ['review', '并行提案'],
+  ])('project:修订链保留并行提案的优先级 (%s)', async (status, expected) => {
+    const proposal = project.proposals[0];
+    const proposals = [
+      { ...proposal, status: 'rejected' },
+      { ...proposal, id: 'other', title: '并行提案', status },
+      { ...proposal, id: 'rev', revisionOf: proposal.id, title: '修订稿', status: 'rejected' },
+      { ...proposal, id: 'final', revisionOf: 'rev', title: '终稿', status: 'approved' },
+    ];
+    const f = fakeCtx({ list: [summary], get: { ...project, proposals } });
+    bundle.panels.project.mount(f.ctx);
+    await flush();
+    const titles = (el: FakeEl): string[] => el.className === 'ph-decision__title'
+      ? [el.textContent] : el.children.flatMap(titles);
+    expect(titles(f.root)).toEqual([expected]);
+  });
+
   it('delegate:空列表接收首个请求，空闲时不重复渲染，离开后停止刷新', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();

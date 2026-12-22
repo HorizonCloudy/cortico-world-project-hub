@@ -2187,7 +2187,7 @@ function mountProject(ctx) {
       }
       m.body.append(verdictRow);
     }
-    if (proposal && (proposal.status === 'approved' || proposal.status === 'rejected')) {
+    if (proposal) {
       // 修订链双向可见:新稿能回看旧稿，旧稿能定位新稿。
       if (proposal.revisionOf) {
         const origin = (project.proposals || []).find((item) => item.id === proposal.revisionOf);
@@ -2196,6 +2196,15 @@ function mountProject(ctx) {
         if (origin) line.append(button(ctx, L('查看旧稿', 'View the original'), 'ph-btn ph-btn--ghost ph-btn--sm', () => openProposalModal(origin)));
         m.body.append(line);
       }
+      for (const successor of project.proposals || []) {
+        if (successor.revisionOf !== proposal.id) continue;
+        const line = h(ui, 'div', 'ph-decision__note');
+        line.append(h(ui, 'span', null, L(`已有修订稿:${successor.id}`, `Revised by: ${successor.id}`)));
+        line.append(button(ctx, L('查看修订稿', 'View the revision'), 'ph-btn ph-btn--ghost ph-btn--sm', () => openProposalModal(successor)));
+        m.body.append(line);
+      }
+    }
+    if (proposal && (proposal.status === 'approved' || proposal.status === 'rejected')) {
       // 决定之后由谁继续:默认等用户，也可以明确交给 AI(同一决定只会接续一次)。
       const handover = h(ui, 'div', 'ph-stack');
       handover.append(h(ui, 'div', 'ph-decision__note', L('下一步由你决定:默认等待你的指示;也可以交给 AI 继续。', 'The next step is yours: it waits for you by default, or you can hand it to the AI.')));
@@ -2216,14 +2225,6 @@ function mountProject(ctx) {
         await loadProject();
       }));
       m.body.append(handover);
-    } else if (proposal) {
-      const successor = (project.proposals || []).find((item) => item.revisionOf === proposal.id);
-      if (successor) {
-        const line = h(ui, 'div', 'ph-decision__note');
-        line.append(h(ui, 'span', null, L(`已有修订稿:${successor.id}`, `Revised by: ${successor.id}`)));
-        line.append(button(ctx, L('查看修订稿', 'View the revision'), 'ph-btn ph-btn--ghost ph-btn--sm', () => openProposalModal(successor)));
-        m.body.append(line);
-      }
     }
     m.foot.append(modalActions(ui,
       button(ctx, t.reject, 'ph-btn ph-btn--outline', () => decide('rejected')),
@@ -2368,12 +2369,18 @@ function mountProject(ctx) {
   function decisionCard() {
     const card = h(ui, 'section', 'ph-card ph-decision');
     const proposals = [...(project.proposals || [])];
-    const ranked = [
-      ...proposals.filter((p) => p.status === 'review'),
-      ...proposals.filter((p) => p.status === 'draft'),
-      ...proposals.filter((p) => !['review', 'draft'].includes(p.status)),
-    ];
-    const active = ranked[0] || null;
+    // 待审、草稿优先。都已决定时，沿第一项的修订链前进，不让无关提案抢占主卡。
+    let active = proposals.find((p) => p.status === 'review') || proposals.find((p) => p.status === 'draft');
+    if (!active) {
+      active = proposals[0];
+      // 提案按创建顺序追加；同一稿有多份修订时，优先最后提交的分支。
+      const revisions = new Map(proposals.filter((p) => p.revisionOf).map((p) => [p.revisionOf, p]));
+      const seen = new Set();
+      while (active && revisions.has(active.id) && !seen.has(active.id)) {
+        seen.add(active.id);
+        active = revisions.get(active.id);
+      }
+    }
     if (!active) {
       card.append(h(ui, 'div', 'ph-decision__kicker', t.noProposalTitle));
       card.append(h(ui, 'h3', 'ph-decision__title', t.noProposalTitle));
