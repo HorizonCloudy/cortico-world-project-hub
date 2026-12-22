@@ -2759,8 +2759,8 @@ function mountDelegate(ctx) {
     loading = true;
     try {
       const next = opts && opts.silent ? await quiet(ctx, 'state', [], null) : await call(ctx, t, 'state');
-      if (!next) return;
-      state = {
+      if (!next || ctx.signal?.aborted) return;
+      const snapshot = {
         harnesses: Array.isArray(next.harnesses) ? next.harnesses : [],
         pending: Array.isArray(next.pending) ? next.pending : [],
         runs: Array.isArray(next.runs) ? next.runs : [],
@@ -2770,6 +2770,8 @@ function mountDelegate(ctx) {
         executionMode: next.executionMode === 'self-review' ? 'self-review' : 'require-approval',
         health: Array.isArray(next.health) ? next.health : [],
       };
+      if (opts?.silent && JSON.stringify(snapshot) === JSON.stringify(state)) return;
+      state = snapshot;
       render();
     } finally {
       loading = false;
@@ -2777,20 +2779,20 @@ function mountDelegate(ctx) {
     }
   }
 
-  /**
-   * 还有待审或运行中的运行时，每 2 秒自动刷新一次，列表和详情保持一致;
-   * 没有活动运行或面板已切走(ctx.root 不再连着文档)就停。
-   */
+  // 空闲时仍需发现从其他入口发来的首个请求。离开面板后不再查询。
+  const connected = () => !ctx.signal?.aborted && ctx.root.isConnected && panel.isConnected;
+  ctx.signal?.addEventListener('abort', () => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+  }, { once: true });
+
   function scheduleRefresh() {
     if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-    if (!state || !ctx.root.isConnected) return;
+    if (!state || !connected()) return;
     const active = state.pending.length > 0 || state.runs.some((run) => ['pending-approval', 'running'].includes(run.status));
-    if (!active) return;
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
-      if (!ctx.root.isConnected) return;
-      void load({ silent: true });
-    }, 2000);
+      if (connected()) void load({ silent: true });
+    }, active ? 2000 : 5000);
   }
 
   function harnessById(id) { return state.harnesses.find((h) => h.id === id) || null; }

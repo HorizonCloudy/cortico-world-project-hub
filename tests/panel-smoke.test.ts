@@ -4,12 +4,13 @@
  * 这里不追求像素级正确,只保证渲染路径不抛错、按预期调用数据面方法、
  * 且面板只通过 ctx 原语操作 DOM(假 DOM 只有这些原语需要的成员)。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import bundle from '../webui/client.js';
 
 type AnyEl = any;
 
 class FakeEl {
+  isConnected = true;
   tag: string;
   children: FakeEl[] = [];
   textContent = '';
@@ -267,6 +268,33 @@ describe('面板渲染冒烟', () => {
     expect(f.calls.some((c) => c.method === 'list')).toBe(true);
   });
 
+  it('delegate:空列表接收首个请求，空闲时不重复渲染，离开后停止刷新', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    try {
+      const pending: unknown[] = [];
+      const f = fakeCtx({ state: () => ({ pending: [...pending], runs: [] }) });
+      f.ctx.signal = controller.signal;
+      bundle.panels.delegate.mount(f.ctx);
+      await vi.advanceTimersByTimeAsync(0);
+      const panel = f.root.children[0];
+      const first = panel.children[0];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(panel.children[0]).toBe(first);
+      pending.push({ id: 'h_new', harnessId: 'echo', status: 'pending-approval', prompt: '校对字幕', createdAt: NOW });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(panel.children.some((node) => node.className === 'ph-pending')).toBe(true);
+      const count = f.calls.length;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(f.calls).toHaveLength(count + 1);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(f.calls).toHaveLength(count + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('delegate:渲染待审批、白名单与运行历史', async () => {
     const f = fakeCtx({
       state: {
@@ -277,6 +305,7 @@ describe('面板渲染冒烟', () => {
         runs: [{ id: 'h_1', harnessId: 'echo', channel: 'cli', status: 'succeeded', createdAt: NOW, requestedBy: 'ai', outputTail: 'ok' }],
       },
     });
+    f.root.isConnected = false;
     bundle.panels.delegate.mount(f.ctx);
     await flush();
     expect(f.calls.some((c) => c.method === 'state')).toBe(true);
