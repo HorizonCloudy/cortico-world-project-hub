@@ -20,6 +20,8 @@ export interface EvalCase {
   id: string;
   /** 错误码或工具名片段,模拟一次失败。 */
   code?: string;
+  /** 自然语言场景，和在线检索使用相同的词面相关性判断。 */
+  text?: string;
   /** 模拟的项目作用域。 */
   projectId?: string;
   /** 必须注入的卡 id。 */
@@ -90,11 +92,20 @@ export function parseCase(raw: unknown): EvalCase {
     expect: idList(o.expect, 'expect'),
     forbid: idList(o.forbid, 'forbid'),
   };
+  // 新版显式提交空场景表示只测错误码；字段缺失才兼容旧版混填。
+  if (o.text !== undefined && o.text !== null) item.text = text(o.text, 'text', EVAL_LIMITS.maxText, { allowEmpty: true });
   if (o.code !== undefined && o.code !== null && o.code !== '') item.code = text(o.code, 'code', 120);
   if (o.projectId !== undefined && o.projectId !== null && o.projectId !== '') item.projectId = text(o.projectId, 'projectId', 80);
   if (o.note !== undefined && o.note !== null && o.note !== '') item.note = text(o.note, 'note', EVAL_LIMITS.maxText);
   if (!item.expect.length && !item.forbid.length) throw new Error('用例至少要有 expect 或 forbid 一项');
   return item;
+}
+
+function replayQuery(item: EvalCase) {
+  // 旧面板把场景也存入 code。保留错误码匹配，带空白或汉字的旧输入同时走词面检索。
+  // 不改写历史记录，单独的工具名、错误码仍按原语义回放。
+  const legacy = item.code && /[\s\p{Script=Han}]/u.test(item.code) ? item.code : undefined;
+  return { code: item.code, text: item.text ?? legacy, projectId: item.projectId, budget: BUDGET };
 }
 
 function matches(item: EvalCase, injected: ReadonlySet<string>): boolean {
@@ -141,8 +152,8 @@ export function runEvaluation(
   let baselineHits = 0;
   let falsePositives = 0;
   for (const item of cases) {
-    const injected = new Set(selectCards(withCandidate, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
-    const baseline = new Set(selectCards(withoutCandidate, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
+    const injected = new Set(selectCards(withCandidate, replayQuery(item)).ids);
+    const baseline = new Set(selectCards(withoutCandidate, replayQuery(item)).ids);
     const ok = matches(item, injected);
     const base = matches(item, baseline);
     if (ok) hits += 1;
@@ -157,7 +168,7 @@ export function runEvaluation(
   const composed = cards.map((c) => ({ ...c, enabled: enabledIds.has(c.id) || c.id === candidateId }));
   let compositionFalsePositives = 0;
   for (const item of cases) {
-    const injected = new Set(selectCards(composed, { code: item.code, projectId: item.projectId, budget: BUDGET }).ids);
+    const injected = new Set(selectCards(composed, replayQuery(item)).ids);
     if (item.forbid.some((id) => injected.has(id))) compositionFalsePositives += 1;
   }
   const compositionOk = compositionFalsePositives === 0;

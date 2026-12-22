@@ -3554,7 +3554,8 @@ function mountSettings(ctx) {
         return select;
       };
       const picked = (select) => [...select.selectedOptions].map((option) => option.value);
-      const codeInput = textInput(ui, '', L('错误码/场景', 'Error code'));
+      const scenarioInput = textInput(ui, '', L('场景描述', 'Scenario'));
+      const codeInput = textInput(ui, '', L('错误码或工具名', 'Error code or tool name'));
       const expectSelect = multiSelect(L('必须注入的卡', 'Cards that must be injected'));
       const forbidSelect = multiSelect(L('禁止注入的卡', 'Cards that must not be injected'));
       const expectWrap = h(ui, 'div', 'ph-field');
@@ -3563,7 +3564,8 @@ function mountSettings(ctx) {
       forbidWrap.append(h(ui, 'div', 'ph-field__label', L('禁止注入的卡(按住 Ctrl 可多选)', 'Must not be injected (Ctrl for multi-select)')), forbidSelect);
       const form = h(ui, 'div', 'ph-evalform');
       form.append(
-        codeInput,
+        field(ui, L('场景描述（可选）', 'Scenario (optional)'), scenarioInput),
+        field(ui, L('错误码或工具名（可选）', 'Error code or tool name (optional)'), codeInput),
         expectWrap,
         forbidWrap,
         button(ctx, L('添加用例', 'Add case'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
@@ -3579,7 +3581,7 @@ function mountSettings(ctx) {
             return;
           }
           const res = await call(ctx, t, 'evalCaseAdd', [
-            { code: codeInput.value.trim(), expect: expectIds, forbid: forbidIds },
+            { text: scenarioInput.value.trim(), code: codeInput.value.trim(), expect: expectIds, forbid: forbidIds },
           ]);
           if (res !== undefined) {
             ui.toast(L('已添加', 'Added'), 'ok');

@@ -47,6 +47,8 @@ corepack pnpm add cortico-world-project-hub
 
 面板使用 Coopanion 的纸灰 / 墨色 / 薄荷绿配色,默认应用原版(深色「下一步」卡与卡片式结构):默认窗口下按面板槽宽度排布,最小窗口自动收拢为单列;`webui/client.css` 随扩展清单的 `webUiStyle` 加载,自动适配宿主的明暗主题;极简版保留在同一份样式里（给面板加上 `.ph-min` 即可切换）。
 
+评估经验卡时，把自然语言填在「场景描述」，错误码或工具名另填。场景按词面检索回放，不调用向量服务。旧用例保留原值，含空白或汉字的旧混填内容同时作为场景，其余沿用错误码逻辑。要看新结果，请重新评估。
+
 ## AI 工具一览
 
 只读:`proj_list`、`proj_show`、`proj_todo_list`、`proj_doc_read`、`proj_doc_search`、`proj_activity`、

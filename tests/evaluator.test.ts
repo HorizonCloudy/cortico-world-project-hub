@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EvalStore, runEvaluation, type EvalCase } from '../src/core/evaluator.ts';
+import { EvalStore, parseCase, runEvaluation, type EvalCase } from '../src/core/evaluator.ts';
 import type { ExperienceCard } from '../src/core/experience.ts';
 
 const NOW = '2026-01-01T00:00:00.000Z';
@@ -35,6 +35,30 @@ describe('评估器', () => {
     expect(report.passed).toBe(true);
     expect(report.improvement).toBe(3);
     expect(report.canary).toBe('pass');
+  });
+
+  it('场景文本参与候选、基线与组合回放，旧版混填句子也能过滤', () => {
+    const candidate = card('x_1', { title: '委派被拒后不重试', whenToUse: '交接项目成果前' });
+    const cases = [
+      parseCase({ text: '  委派被拒后怎么处理  ', expect: ['x_1'] }),
+      parseCase({ code: '给本项目的封面选择背景颜色', forbid: ['x_1'] }),
+      parseCase({ text: '水彩海报配色', forbid: ['x_1', 'x_2'] }),
+    ];
+    expect(cases[0]).toMatchObject({ text: '委派被拒后怎么处理' });
+    const report = runEvaluation(cases, [candidate, card('x_2', { enabled: true })], 'x_1');
+    expect(report).toMatchObject({ hits: 3, baselineHits: 2, improvement: 1, falsePositives: 0, composition: { passed: true }, passed: true });
+    expect(() => parseCase({ text: 'x'.repeat(401), expect: ['x_1'] })).toThrow();
+  });
+
+  it('错误码与场景同时提供时保留错误码命中，英文场景不误当作工具名', () => {
+    const candidate = card('x_1', { errorHints: [{ code: 'LIMIT_IO', nextAction: 'wait' }] });
+    const cases = [
+      parseCase({ code: '工具 名称', text: '', expect: ['x_1'] }),
+      parseCase({ code: 'LIMIT_IO', text: 'busy', expect: ['x_1'] }),
+      parseCase({ text: 'watercolor', forbid: ['x_1'] }),
+      parseCase({ code: 'choose a background color', forbid: ['x_1'] }),
+    ];
+    expect(runEvaluation(cases, [candidate], 'x_1').passed).toBe(true);
   });
 
   it('用例不足 → 不给通过', () => {
@@ -85,7 +109,13 @@ describe('EvalStore', () => {
   it('用例与报告可存可取', async () => {
     const store = new EvalStore({ dataDir });
     await store.addCase({ code: 'A', expect: ['x_1'] });
-    expect((await store.cases()).length).toBe(1);
+    await store.addCase({ text: '  选择纸张  ', forbid: ['x_1'] });
+    await store.addCase({ text: '', code: '错误 标识', expect: ['x_1'] });
+    const saved = await store.cases();
+    expect(saved).toHaveLength(3);
+    expect(saved[0]).not.toHaveProperty('text');
+    expect(saved[1].text).toBe('选择纸张');
+    expect(saved[2].text).toBe('');
     await expect(store.addCase({ note: '空用例' })).rejects.toThrow();
     const report = runEvaluation(expectOnly(3), [card('x_1')], 'x_1');
     await store.saveReport(report);
