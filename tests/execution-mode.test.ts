@@ -4,7 +4,7 @@
  * 重点不是模型「愿不愿意」等批准,而是代码在未批准时直接拒绝;
  * self-review 档位可以跳过人类审批门,但每一笔都要留下可查的 harness.receipt。
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -413,6 +413,35 @@ describe('审批与执行档位', () => {
       expect(await head()).toContain(`[经验卡 ${cardA.id}]`);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.each(['retry', 'disabled', 'unmount'])('顺序更新触发限流后停止操作: %s', async (mode) => {
+    const project = await svc.createProject({ name: '顺序写入', parentDir: managed, folder: 'burst' }, 'human');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      let latest = project;
+      for (let i = 0; i < 12; i++) latest = await svc.addStep(project.id, { title: '步骤' + i }, 'ai');
+      for (const step of latest.steps) await svc.updateStep(project.id, step.id, { status: 'done' }, 'ai');
+      const progress = async () => (await svc.readDoc(project.id, 'HANDOFF.md')).text;
+      expect(svc.autoSyncError(project.id)).toContain('每分钟上限');
+      expect(await progress()).not.toContain('步骤 12/12 完成');
+      expect(vi.getTimerCount()).toBe(1);
+      if (mode === 'disabled') ctx.cfg.autoSyncDocs = false;
+      if (mode === 'unmount') {
+        await svc.unmount();
+        expect(vi.getTimerCount()).toBe(0);
+      }
+      await vi.advanceTimersByTimeAsync(60001);
+      if (mode === 'retry') {
+        await vi.waitFor(() => expect(svc.autoSyncError(project.id)).toBeNull());
+        expect(await progress()).toContain('步骤 12/12 完成');
+      } else {
+        expect(await progress()).not.toContain('步骤 12/12 完成');
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

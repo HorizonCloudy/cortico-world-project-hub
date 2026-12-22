@@ -163,6 +163,10 @@ export function sanitizeFolder(name: string): string {
   return cleaned;
 }
 
+const WRITE_WINDOW_MS = 60_000;
+
+class WriteLimitError extends Error {}
+
 export class ProjectHubService {
   private readonly ctx: WorldContext<ProjectHubConfigSection>;
   private readonly store: ProjectStore;
@@ -186,6 +190,8 @@ export class ProjectHubService {
   /** 挂载时校验出的审计链状态;面板读它。 */
   private auditChain: { ok: boolean; brokenAt?: number; truncated?: boolean } = { ok: true };
   /** 自动同步队列与失败原因,同一个项目串行、不同项目互不影响。 */
+  private readonly syncRetries = new Map<string, ReturnType<typeof setTimeout>>();
+  private stopping = false;
   private readonly autoSyncQueued = new Set<string>();
   private readonly autoSyncLoops = new Map<string, Promise<void>>();
   private readonly autoSyncFailures = new Map<string, string>();
@@ -283,6 +289,7 @@ export class ProjectHubService {
   // -------------------------------------------------------------------------
 
   async mount(host: WorldHost): Promise<void> {
+    this.stopping = false;
     this.host = host;
     await this.store.ensure();
     // 先比对检查点再校验整条链:保留期清理会合法地减少行数,比对必须在清理之前做。
@@ -325,6 +332,10 @@ export class ProjectHubService {
   }
 
   async unmount(): Promise<void> {
+    this.stopping = true;
+    for (const timer of this.syncRetries.values()) clearTimeout(timer);
+    this.syncRetries.clear();
+    await Promise.all(this.autoSyncLoops.values());
     this.docs.stop();
     this.harnesses.stop();
     await this.blueprints.stop();
@@ -653,6 +664,7 @@ export class ProjectHubService {
     const project = await this.store.get(id);
     try {
       const updated = await this.syncDocs(project, { create: true });
+      this.cancelSyncRetry(id);
       this.autoSyncFailures.delete(id);
       await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: updated.join(','), result: 'ok' });
       return { updated };
@@ -668,13 +680,29 @@ export class ProjectHubService {
     return this.autoSyncFailures.get(projectId) ?? null;
   }
 
+  private cancelSyncRetry(id: string): void {
+    clearTimeout(this.syncRetries.get(id));
+    this.syncRetries.delete(id);
+  }
+
+  // 同一项目只排一次。等完整写入窗口过去再重读磁盘和项目，不缓存待写内容。
+  private retryAfterLimit(id: string): void {
+    if (this.stopping || this.syncRetries.has(id)) return;
+    const timer = setTimeout(() => {
+      this.syncRetries.delete(id);
+      void this.autoSync(id);
+    }, WRITE_WINDOW_MS);
+    timer.unref();
+    this.syncRetries.set(id, timer);
+  }
+
   /**
    * 变更后自动同步(由 autoSyncDocs 控制)。
    * 同一项目的连续请求合并成一条队列:每轮重新读最新项目状态，绝不用排队时的旧快照覆盖新进度;
    * 失败只记日志并留下原因，不影响主操作。
    */
   private async autoSync(projectId: string): Promise<void> {
-    if (!this.cfg().autoSyncDocs) return;
+    if (this.stopping || !this.cfg().autoSyncDocs) return;
     this.autoSyncQueued.add(projectId);
     const running = this.autoSyncLoops.get(projectId);
     if (running) return running;
@@ -684,10 +712,13 @@ export class ProjectHubService {
         try {
           const fresh = await this.store.get(projectId);
           await this.syncDocs(fresh, { create: false });
+          this.cancelSyncRetry(projectId);
           this.autoSyncFailures.delete(projectId);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.autoSyncFailures.set(projectId, message);
+          if (error instanceof WriteLimitError) this.retryAfterLimit(projectId);
+          else this.cancelSyncRetry(projectId);
           this.log.warn(`自动同步项目文档失败:${message}`);
           break;
         }
@@ -719,6 +750,7 @@ export class ProjectHubService {
     ];
     const updated: string[] = [];
     const failures: string[] = [];
+    let limited = false;
     for (const [file, initial, body] of targets) {
       try {
         let text: string;
@@ -741,10 +773,14 @@ export class ProjectHubService {
         updated.push(file);
       } catch (error) {
         // 一份写失败不影响另一份同步。
+        if (error instanceof WriteLimitError) limited = true;
         failures.push(`${file}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    if (failures.length) throw new Error(`同步失败:${failures.join(';')}`);
+    if (failures.length) {
+      const message = `同步失败:${failures.join(';')}`;
+      throw limited ? new WriteLimitError(message) : new Error(message);
+    }
     return updated;
   }
 
@@ -1183,8 +1219,8 @@ export class ProjectHubService {
   private rateLimit(): void {
     const max = Math.max(1, Number(this.cfg().maxWritesPerMinute) || 20);
     const now = Date.now();
-    this.writeTimes = this.writeTimes.filter((t) => now - t < 60000);
-    if (this.writeTimes.length >= max) throw new Error(`写操作过于频繁(每分钟上限 ${max}),请稍后再试`);
+    this.writeTimes = this.writeTimes.filter((t) => now - t < WRITE_WINDOW_MS);
+    if (this.writeTimes.length >= max) throw new WriteLimitError(`写操作过于频繁(每分钟上限 ${max}),请稍后再试`);
     this.writeTimes.push(now);
   }
 
