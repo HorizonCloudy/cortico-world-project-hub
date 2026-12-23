@@ -14,7 +14,7 @@
 import path from 'node:path';
 import { MAIN_DIR_ID, parseDirectoryAddress, type Project, type ProjectDirectory } from './model.ts';
 import { PreimageLog } from './preimage.ts';
-import { Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
+import { DocumentConflictError, Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
 import type { ProjectStore } from './store.ts';
 
 /**
@@ -189,10 +189,11 @@ export class ProjectSpace {
     } catch (error) {
       if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
     }
+    if (!existing && opts.expectedSha256) throw new DocumentConflictError('文档已被移除，请重新读取后再写。');
     if (existing && opts.expectedSha256 && existing.sha256 !== opts.expectedSha256) {
-      throw new Error(`文档已被外部修改(当前 ${existing.sha256.slice(0, 12)}…,期望 ${opts.expectedSha256.slice(0, 12)}…)。请重新读取后再写。`);
+      throw new DocumentConflictError(`文档已被外部修改(当前 ${existing.sha256.slice(0, 12)}…,期望 ${opts.expectedSha256.slice(0, 12)}…)。请重新读取后再写。`);
     }
-    if (opts.mode === 'create' && existing) throw new Error('文档已存在;要覆盖请用 replace,要追加请用 append');
+    if (opts.mode === 'create' && existing) throw new DocumentConflictError('文档已存在;要覆盖请用 replace,要追加请用 append');
     if (existing && !opts.overwriteOk) throw new Error('当前配置不允许覆盖已有文档(只能新建或追加)');
     const appended = existing ? (existing.text.endsWith('\n') ? existing.text + content : `${existing.text}\n${content}`) : content;
     const next = opts.mode === 'append' ? appended : content;
@@ -209,7 +210,7 @@ export class ProjectSpace {
     }
     let result: { existed: boolean; bytes: number; sha256: string };
     try {
-      result = await sandbox.writeText(at.root, at.rel, next, { overwrite: !!existing, createParents: true });
+      result = await sandbox.writeText(at.root, at.rel, next, { overwrite: !!existing, createParents: true, expectedSha256: opts.expectedSha256 });
     } catch (error) {
       if (preimage) await this.deps.preimages.mark(preimage.id, 'aborted', 'write failed');
       throw error;

@@ -5,7 +5,7 @@
  * self-review 档位可以跳过人类审批门,但每一笔都要留下可查的 harness.receipt。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -443,6 +443,113 @@ describe('审批与执行档位', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('延迟重试写入中导入新进度:手动同步排队，轮到时才读项目', async () => {
+    const p = await svc.createProject({ name: '交接', parentDir: managed, folder: 'queued' }, 'human');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      let latest = p;
+      for (let i = 0; i < 12; i++) latest = await svc.addStep(p.id, { title: '步骤' + i }, 'ai');
+      for (const step of latest.steps.slice(0, 10)) latest = await svc.updateStep(p.id, step.id, { status: 'done' }, 'ai');
+      expect(svc.autoSyncError(p.id)).toContain('每分钟上限');
+      const steps = latest.steps.map((step) => ({ ...step, status: 'done' }));
+      await writeFile(join(managed, 'queued', 'import.json'), JSON.stringify({
+        schema: 'project-hub/export@1', project: { ...latest, steps },
+      }));
+      const space = svc['space'];
+      const write = space.write.bind(space);
+      let paused = false;
+      vi.spyOn(space, 'write').mockImplementation(async (...args) => {
+        if (args[1] === 'HANDOFF.md' && !paused) {
+          paused = true;
+          await gate;
+        }
+        return write(...args);
+      });
+      await vi.advanceTimersByTimeAsync(60001);
+      await vi.waitFor(() => expect(paused).toBe(true));
+      await svc.importProject(p.id, 'import.json', 'human');
+      const get = vi.spyOn(svc['store'], 'get');
+      const manual = svc.panelInvoke('project', 'syncDocs', [p.id]);
+      await Promise.resolve();
+      const earlyReads = get.mock.calls.length;
+      release();
+      await Promise.all([manual, svc['autoSyncLoops'].get(p.id)]);
+      expect(earlyReads).toBe(0);
+      expect((await svc.readDoc(p.id, 'HANDOFF.md')).text).toContain('步骤 12/12 完成');
+      expect(svc.autoSyncError(p.id)).toBeNull();
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['TODO.md', 'HANDOFF.md'])('同步读写之间保存的备注不丢失: %s', async (file) => {
+    const p = await svc.createProject({ name: '合并', parentDir: managed, folder: 'merge' }, 'human');
+    const space = svc['space'];
+    const write = space.write.bind(space);
+    let edited = false;
+    vi.spyOn(space, 'write').mockImplementation(async (...args) => {
+      if (args[1] === file && !edited) {
+        edited = true;
+        await appendFile(join(managed, 'merge', file), '手写备注');
+      }
+      return write(...args);
+    });
+    await svc.addTodo(p.id, { title: '新任务' }, 'ai');
+    const { text } = await svc.readDoc(p.id, file);
+    expect(text).toContain('手写备注');
+    expect(text).toContain(file === 'TODO.md' ? '新任务' : '任务 0/1 完成');
+    expect(svc.autoSyncError(p.id)).toBeNull();
+  });
+
+  it('手动同步备份期间外部保存，替换前再次核对版本', async () => {
+    const p = await svc.createProject({ name: '晚保存', parentDir: managed, folder: 'late' }, 'human');
+    ctx.cfg.autoSyncDocs = false;
+    await svc.addTodo(p.id, { title: '待同步' }, 'ai');
+    const store = svc['store'];
+    const backup = store.backup.bind(store);
+    let saved = false;
+    vi.spyOn(store, 'backup').mockImplementation(async (...args) => {
+      const result = await backup(...args);
+      if (!saved && args[1].endsWith('HANDOFF.md')) {
+        saved = true;
+        await appendFile(args[1], '备份期间保存');
+      }
+      return result;
+    });
+    await svc.panelInvoke('project', 'syncDocs', [p.id]);
+    const { text } = await svc.readDoc(p.id, 'HANDOFF.md');
+    expect(text).toContain('备份期间保存');
+    expect(text).toContain('任务 0/1 完成');
+  });
+
+  it('持续编辑时停止覆盖，手动重试恢复；自动跳过缺失文件，手动可补建', async () => {
+    const p = await svc.createProject({ name: '冲突', parentDir: managed, folder: 'busy' }, 'human');
+    const space = svc['space'];
+    const write = space.write.bind(space);
+    const path = join(managed, 'busy', 'HANDOFF.md');
+    let edits = 0;
+    const spy = vi.spyOn(space, 'write').mockImplementation(async (...args) => {
+      if (args[1] === 'HANDOFF.md') await appendFile(path, '备注' + ++edits);
+      return write(...args);
+    });
+    await svc.addTodo(p.id, { title: '另一个文件仍更新' }, 'ai');
+    expect(edits).toBe(2);
+    expect(svc.autoSyncError(p.id)).toContain('HANDOFF.md: 文档仍在变化');
+    expect((await svc.readDoc(p.id, 'TODO.md')).text).toContain('另一个文件仍更新');
+    spy.mockRestore();
+    await svc.syncProjectDocs(p.id, 'human');
+    expect((await svc.readDoc(p.id, 'HANDOFF.md')).text).toContain('备注1备注2');
+    expect(svc.autoSyncError(p.id)).toBeNull();
+    await rm(path);
+    await svc.addTodo(p.id, { title: '再次更新' }, 'ai');
+    await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await svc.syncProjectDocs(p.id, 'human')).updated).toContain('HANDOFF.md');
+    expect(await readFile(path, 'utf8')).toContain('任务 0/2 完成');
   });
 
   it('连续操作合并同步:自动文档追上最新进度', async () => {

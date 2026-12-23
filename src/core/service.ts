@@ -45,7 +45,7 @@ import {
   type StepStatus,
   type TodoStatus,
 } from './model.ts';
-import { DEFAULT_DENY_PATTERNS, Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
+import { DEFAULT_DENY_PATTERNS, DocumentConflictError, Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
 import {
   AUTO_BEGIN,
   AUTO_END,
@@ -192,6 +192,7 @@ export class ProjectHubService {
   /** 自动同步队列与失败原因,同一个项目串行、不同项目互不影响。 */
   private readonly syncRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private stopping = false;
+  private readonly syncTails = new Map<string, Promise<void>>();
   private readonly autoSyncQueued = new Set<string>();
   private readonly autoSyncLoops = new Map<string, Promise<void>>();
   private readonly autoSyncFailures = new Map<string, string>();
@@ -336,6 +337,7 @@ export class ProjectHubService {
     for (const timer of this.syncRetries.values()) clearTimeout(timer);
     this.syncRetries.clear();
     await Promise.all(this.autoSyncLoops.values());
+    await Promise.all(this.syncTails.values());
     this.docs.stop();
     this.harnesses.stop();
     await this.blueprints.stop();
@@ -658,21 +660,35 @@ export class ProjectHubService {
     return { created, skipped };
   }
 
+  // 手动、自动和延迟重试共用每项目一条写队列。失败只返回给本次调用，后续仍可重试。
+  private async queueSync<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.syncTails.get(id) ?? Promise.resolve()).then(work);
+    const tail = run.then(() => {}, () => {});
+    this.syncTails.set(id, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.syncTails.get(id) === tail) this.syncTails.delete(id);
+    }
+  }
+
   /** 用当前项目状态重写自动区块;手写区原样保留。 */
   async syncProjectDocs(id: string, actor: Actor): Promise<{ updated: string[] }> {
     this.rateLimit();
-    const project = await this.store.get(id);
-    try {
-      const updated = await this.syncDocs(project, { create: true });
-      this.cancelSyncRetry(id);
-      this.autoSyncFailures.delete(id);
-      await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: updated.join(','), result: 'ok' });
-      return { updated };
-    } catch (error) {
-      this.autoSyncFailures.set(id, error instanceof Error ? error.message : String(error));
-      await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: this.autoSyncFailures.get(id), result: 'error' });
-      throw error;
-    }
+    return this.queueSync(id, async () => {
+      const project = await this.store.get(id);
+      try {
+        const updated = await this.syncDocs(project, { create: true });
+        this.cancelSyncRetry(id);
+        this.autoSyncFailures.delete(id);
+        await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: updated.join(','), result: 'ok' });
+        return { updated };
+      } catch (error) {
+        this.autoSyncFailures.set(id, error instanceof Error ? error.message : String(error));
+        await this.store.appendAudit({ ts: this.now(), actor, action: 'project.syncDocs', projectId: id, detail: this.autoSyncFailures.get(id), result: 'error' });
+        throw error;
+      }
+    });
   }
 
   /** 上次自动/手动同步失败的原因(成功后清空);面板用它显示提示与重试入口。 */
@@ -709,19 +725,24 @@ export class ProjectHubService {
     const loop = (async () => {
       while (this.autoSyncQueued.has(projectId)) {
         this.autoSyncQueued.delete(projectId);
-        try {
-          const fresh = await this.store.get(projectId);
-          await this.syncDocs(fresh, { create: false });
-          this.cancelSyncRetry(projectId);
-          this.autoSyncFailures.delete(projectId);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          this.autoSyncFailures.set(projectId, message);
-          if (error instanceof WriteLimitError) this.retryAfterLimit(projectId);
-          else this.cancelSyncRetry(projectId);
-          this.log.warn(`自动同步项目文档失败:${message}`);
-          break;
-        }
+        const ok = await this.queueSync(projectId, async () => {
+          if (this.stopping || !this.cfg().autoSyncDocs) return false;
+          try {
+            const fresh = await this.store.get(projectId);
+            await this.syncDocs(fresh, { create: false });
+            this.cancelSyncRetry(projectId);
+            this.autoSyncFailures.delete(projectId);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            this.autoSyncFailures.set(projectId, message);
+            if (error instanceof WriteLimitError) this.retryAfterLimit(projectId);
+            else this.cancelSyncRetry(projectId);
+            this.log.warn(`自动同步项目文档失败:${message}`);
+            return false;
+          }
+          return true;
+        });
+        if (!ok) break;
       }
     })().finally(() => this.autoSyncLoops.delete(projectId));
     this.autoSyncLoops.set(projectId, loop);
@@ -742,6 +763,37 @@ export class ProjectHubService {
     return next;
   }
 
+  private async syncFile(project: Project, file: string, body: string, initial?: string): Promise<boolean> {
+    // 只重试一次版本冲突。每次从磁盘重新合并手写区，持续编辑时交给面板提示。
+    for (let attempt = 0; ; attempt++) {
+      try {
+        let current;
+        try {
+          current = await this.space.read(project, file, { maxChars: 10_000_000 });
+        } catch (error) {
+          if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+          if (initial === undefined) return false;
+          await this.space.write(project, file, initial, { mode: 'create', overwriteOk: false });
+          return true;
+        }
+        if (current.truncated) throw new Error('文档读取不完整，已停止同步');
+        const { text, sha256 } = current;
+        const begin = text.indexOf(AUTO_BEGIN);
+        const end = text.indexOf(AUTO_END);
+        const previous = begin >= 0 && end > begin ? text.slice(begin + AUTO_BEGIN.length, end).trim() : null;
+        const dropTime = (value: string) => value.replace(/^- 更新时间:.*$/m, '');
+        if (previous !== null && dropTime(previous) === dropTime(body.trim())) return false;
+        await this.space.write(project, file, replaceAutoBlock(text, body), {
+          mode: 'replace', overwriteOk: true, expectedSha256: sha256,
+        });
+        return true;
+      } catch (error) {
+        if (!(error instanceof DocumentConflictError)) throw error;
+        if (attempt > 0) throw new Error('文档仍在变化，已停止写入。请在编辑结束后重试同步');
+      }
+    }
+  }
+
   private async syncDocs(project: Project, opts: { create: boolean }): Promise<string[]> {
     const now = this.now();
     const targets: Array<[string, string, string]> = [
@@ -753,24 +805,7 @@ export class ProjectHubService {
     let limited = false;
     for (const [file, initial, body] of targets) {
       try {
-        let text: string;
-        try {
-          text = (await this.space.read(project, file, { maxChars: 10_000_000 })).text;
-        } catch (error) {
-          if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
-          if (!opts.create) continue;
-          text = initial;
-        }
-        const next = replaceAutoBlock(text, body);
-        // 内容没变就不写(忽略「更新时间」这一行):不白占每分钟写限额，也不产生无意义的备份。
-        const begin = text.indexOf(AUTO_BEGIN);
-        const end = text.indexOf(AUTO_END);
-        const previous = begin >= 0 && end > begin ? text.slice(begin + AUTO_BEGIN.length, end).trim() : null;
-        const dropTime = (value: string) => value.replace(/^- 更新时间:.*$/m, '');
-        if (previous !== null && dropTime(previous) === dropTime(body.trim())) continue;
-        // 覆盖前的前像与备份由 ProjectSpace 统一处理。
-        await this.space.write(project, file, next, { mode: 'replace', overwriteOk: true });
-        updated.push(file);
+        if (await this.syncFile(project, file, body, opts.create ? initial : undefined)) updated.push(file);
       } catch (error) {
         // 一份写失败不影响另一份同步。
         if (error instanceof WriteLimitError) limited = true;

@@ -15,6 +15,8 @@ import { promises as fs, realpath as realpathCallback } from 'node:fs';
 import path from 'node:path';
 import { PROJECT_HUB_DEFAULTS } from './config.ts';
 
+export class DocumentConflictError extends Error {}
+
 export class SandboxError extends Error {
   constructor(message: string) {
     super(message);
@@ -338,7 +340,7 @@ export class Sandbox {
     projectRoot: string,
     rel: string,
     content: string,
-    opts: { overwrite: boolean; createParents?: boolean },
+    opts: { overwrite: boolean; createParents?: boolean; expectedSha256?: string },
   ): Promise<WriteResult> {
     const data = Buffer.from(content, 'utf8');
     if (data.length > this.maxFileBytes) {
@@ -367,6 +369,13 @@ export class Sandbox {
       } catch (error) {
         if (error instanceof SandboxError) throw error;
         // ENOENT:目标仍是新文件。
+      }
+      // 备份和临时文件写入期间也可能有外部保存，替换前再核对一次。
+      if (opts.expectedSha256) {
+        const current = await this.readText(projectRoot, rel, { maxChars: 0 });
+        if (current.sha256 !== opts.expectedSha256) {
+          throw new DocumentConflictError('文档已被外部修改，请重新读取后再写。');
+        }
       }
       await fs.rename(tmp, resolved.absolute);
     } catch (error) {
