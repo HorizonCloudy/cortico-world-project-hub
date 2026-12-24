@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Sandbox, SandboxError } from '../src/core/sandbox.ts';
+import { DocumentConflictError, Sandbox, SandboxError } from '../src/core/sandbox.ts';
 
 let root: string;
 let outside: string;
@@ -96,5 +97,36 @@ describe('Sandbox 路径围栏', () => {
   it('空纳管清单时 fail-closed', async () => {
     const empty = new Sandbox({ roots: [] });
     await expect(empty.readText(root, 'README.md')).rejects.toThrow(/不在任何纳管目录内/);
+  });
+});
+
+describe('独占新建', () => {
+  it('并发写同名新文件只有一个成功，失败方不覆盖结果', async () => {
+    const values = ['草稿甲', '草稿乙'];
+    const results = await Promise.allSettled(values.map(value => sb().writeText(root, 'draft.md', value, { overwrite: false })));
+    const winner = results.findIndex(r => r.status === 'fulfilled');
+    expect(winner).toBeGreaterThanOrEqual(0);
+    expect(results[1 - winner]).toMatchObject({ status: 'rejected', reason: expect.any(DocumentConflictError) });
+    expect((await sb().readText(root, 'draft.md')).text).toBe(values[winner]);
+  });
+
+  it('硬链接不可用时仍独占新建，权限错误直接返回', async () => {
+    const link = vi.spyOn(fs, 'link');
+    try {
+      link.mockRejectedValueOnce(Object.assign(new Error(), { code: 'ENOTSUP' }));
+      await sb().writeText(root, 'new.md', '新建', { overwrite: false });
+      expect((await sb().readText(root, 'new.md')).text).toBe('新建');
+      link.mockImplementationOnce(async (_, target) => {
+        await writeFile(target, '先保存');
+        throw Object.assign(new Error(), { code: 'ENOTSUP' });
+      });
+      await expect(sb().writeText(root, 'race.md', '后写', { overwrite: false })).rejects.toThrow(DocumentConflictError);
+      expect((await sb().readText(root, 'race.md')).text).toBe('先保存');
+      link.mockRejectedValueOnce(Object.assign(new Error(), { code: 'EACCES' }));
+      await expect(sb().writeText(root, 'blocked.md', '拒绝', { overwrite: false })).rejects.toMatchObject({ code: 'EACCES' });
+      await expect(fs.stat(join(root, 'blocked.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      link.mockRestore();
+    }
   });
 });

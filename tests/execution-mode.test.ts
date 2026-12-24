@@ -5,6 +5,7 @@
  * self-review 档位可以跳过人类审批门,但每一笔都要留下可查的 harness.receipt。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
 import { appendFile, readFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -552,7 +553,59 @@ describe('审批与执行档位', () => {
     expect(await readFile(path, 'utf8')).toContain('任务 0/2 完成');
   });
 
+  it('手动补建时其他编辑器先保存，重新合并并备份手写内容', async () => {
+    const p = await svc.createProject({ name: '并发补建', parentDir: managed, folder: 'race' }, 'human');
+    const path = join(managed, 'race', 'HANDOFF.md');
+    await rm(path);
+    const original = fs.writeFile;
+    const backup = vi.spyOn(svc['store'], 'backup');
+    let saved = false;
+    const spy = vi.spyOn(fs, 'writeFile').mockImplementation(async (target, data, opts) => {
+      await original(target, data, opts);
+      if (!saved && String(target).startsWith(path + '.tmp-')) {
+        saved = true;
+        await original(path, '编辑器先保存', { flag: 'wx' });
+      }
+    });
+    try {
+      await svc.panelInvoke('project', 'syncDocs', [p.id]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(saved).toBe(true);
+    const text = await readFile(path, 'utf8');
+    expect(text).toContain('编辑器先保存');
+    expect(text).toContain('任务 0/0 完成');
+    expect(backup.mock.calls.some(([, file]) => file === path)).toBe(true);
+    expect((await fs.readdir(join(managed, 'race'))).filter(f => f.startsWith('HANDOFF.md.tmp-'))).toEqual([]);
+  });
+
+  it.each(['manual', 'auto'])('备份后文件消失，手动补建、自动跳过: %s', async (mode) => {
+    const p = await svc.createProject({ name: '移除', parentDir: managed, folder: 'gone' }, 'human');
+    const path = join(managed, 'gone', 'TODO.md');
+    const store = svc['store'];
+    const backup = store.backup.bind(store);
+    let removed = false;
+    vi.spyOn(store, 'backup').mockImplementation(async (...args) => {
+      const result = await backup(...args);
+      if (!removed && args[1] === path) {
+        removed = true;
+        await rm(path);
+      }
+      return result;
+    });
+    ctx.cfg.autoSyncDocs = mode === 'auto';
+    await svc.addTodo(p.id, { title: '更新清单' }, 'ai');
+    if (mode === 'manual') await svc.panelInvoke('project', 'syncDocs', [p.id]);
+    expect(removed).toBe(true);
+    expect(svc.autoSyncError(p.id)).toBeNull();
+    if (mode === 'manual') expect(await readFile(path, 'utf8')).toContain('更新清单');
+    else await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('连续操作合并同步:自动文档追上最新进度', async () => {
+    // 本例验证合并和无变化时跳过写入。调度会影响合并轮数，默认限额由上面的顺序写入用例覆盖。
+    ctx.cfg.maxWritesPerMinute = 100;
     const project = await svc.createProject({ name: '同步', parentDir: managed, folder: 'sync-demo' }, 'human');
     await Promise.all(Array.from({ length: 12 }, (_, i) => svc.addTodo(project.id, { title: `任务 ${i + 1}` }, 'ai')));
     const todoMd = (await svc.readDoc(project.id, 'TODO.md')).text;
