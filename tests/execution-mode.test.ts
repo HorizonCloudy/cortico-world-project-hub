@@ -557,15 +557,17 @@ describe('审批与执行档位', () => {
     const p = await svc.createProject({ name: '并发补建', parentDir: managed, folder: 'race' }, 'human');
     const path = join(managed, 'race', 'HANDOFF.md');
     await rm(path);
-    const original = fs.writeFile;
+    const link = fs.link;
+    const temps: string[] = [];
     const backup = vi.spyOn(svc['store'], 'backup');
     let saved = false;
-    const spy = vi.spyOn(fs, 'writeFile').mockImplementation(async (target, data, opts) => {
-      await original(target, data, opts);
-      if (!saved && String(target).startsWith(path + '.tmp-')) {
+    const spy = vi.spyOn(fs, 'link').mockImplementation(async (source, target) => {
+      temps.push(String(source));
+      if (!saved && target === path) {
         saved = true;
-        await original(path, '编辑器先保存', { flag: 'wx' });
+        await writeFile(path, '编辑器先保存', { flag: 'wx' });
       }
+      return link(source, target);
     });
     try {
       await svc.panelInvoke('project', 'syncDocs', [p.id]);
@@ -577,7 +579,7 @@ describe('审批与执行档位', () => {
     expect(text).toContain('编辑器先保存');
     expect(text).toContain('任务 0/0 完成');
     expect(backup.mock.calls.some(([, file]) => file === path)).toBe(true);
-    expect((await fs.readdir(join(managed, 'race'))).filter(f => f.startsWith('HANDOFF.md.tmp-'))).toEqual([]);
+    for (const source of temps) await expect(fs.stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it.each(['manual', 'auto'])('备份后文件消失，手动补建、自动跳过: %s', async (mode) => {

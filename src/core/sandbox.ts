@@ -341,7 +341,11 @@ export class Sandbox {
     return { text: truncated ? text.slice(0, maxChars) : text, bytes: buf.length, sha256: sha256(buf), truncated };
   }
 
-  /** 写 UTF-8 文本(仅允许覆盖时使用 rename)。覆盖前由调用方负责备份。 */
+  /**
+   * 写 UTF-8 文本。覆盖前由调用方负责备份。新建要求文件系统能独占发布完整文件。
+   * expectedSha256 只检测截至最后一次读取时的冲突。校验和 rename 是两次操作，
+   * 两者之间外部程序的保存仍可能被覆盖，之前的备份也不包含这次保存。
+   */
   async writeText(
     projectRoot: string,
     rel: string,
@@ -361,9 +365,16 @@ export class Sandbox {
       if (errorCode(error) !== 'ENOENT') throw error;
     }
     if (existed && !opts.overwrite) throw new DocumentConflictError('文件已存在,当前配置不允许覆盖');
-    const tmp = `${resolved.absolute}.tmp-${randomUUID()}`;
-    await fs.writeFile(tmp, data, { flag: 'wx' });
+    const tmp = path.join(path.dirname(resolved.absolute), `.project-hub-${randomUUID()}.tmp`);
+    // 先独占创建，只有成功拿到句柄才负责清理，不能删除碰巧同名的文件。
+    const handle = await fs.open(tmp, 'wx');
+    let moved = false;
     try {
+      try {
+        await handle.writeFile(data);
+      } finally {
+        await handle.close();
+      }
       // TOCTOU 复检:realpath 检查之后、rename 之前,父目录或目标可能被换成链接。
       const realParent = await canonicalPath(path.dirname(resolved.absolute));
       if (!isPathInside(resolved.root, realParent)) {
@@ -392,22 +403,22 @@ export class Sandbox {
       }
       if (opts.overwrite) {
         await fs.rename(tmp, resolved.absolute);
+        moved = true;
       } else {
-        // 新建必须由文件系统保证不替换已有目标。先发布完整临时文件；不支持硬链接的卷仅允许独占创建。
+        // 直接向目标写入即使使用 wx，也会让读者看到半份文件。
         try {
           await fs.link(tmp, resolved.absolute);
         } catch (error) {
-          if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(errorCode(error) ?? '')) throw error;
-          await fs.writeFile(resolved.absolute, data, { flag: 'wx' });
+          const code = errorCode(error);
+          if (code === 'EEXIST') throw new DocumentConflictError('文件已存在,当前配置不允许覆盖');
+          if (code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS') {
+            throw new SandboxError('当前文件系统不支持硬链接，无法安全新建完整文档。请改用支持硬链接的目录。');
+          }
+          throw error;
         }
       }
-    } catch (error) {
-      if (!opts.overwrite && errorCode(error) === 'EEXIST') {
-        throw new DocumentConflictError('文件已存在,当前配置不允许覆盖');
-      }
-      throw error;
     } finally {
-      await fs.rm(tmp, { force: true }).catch(() => {});
+      if (!moved) await fs.rm(tmp, { force: true }).catch(() => {});
     }
     return { existed, bytes: data.length, sha256: sha256(data) };
   }
