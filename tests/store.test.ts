@@ -95,6 +95,76 @@ describe('ProjectStore', () => {
     expect((await store.readAudit(10)).map((e) => e.action)).toEqual(['b', 'a']);
   });
 
+  it.each(['backup', 'trash'] as const)('跨项目并发 %s 后每份文档都能从清单恢复', async (kind) => {
+    const peer = new ProjectStore({ dataDir });
+    const docs = Array.from({ length: 6 }, (_, i) => join(dataDir, `note-${i}.md`));
+    await Promise.all(docs.map((file, i) => writeFile(file, String(i))));
+    const saved = await Promise.all(docs.map((file, i) => {
+      const writer = i % 2 ? peer : store;
+      return kind === 'backup' ? writer.backup(`p_${i}`, file) : writer.trash(`p_${i}`, file, 'test');
+    }));
+    const reader = new ProjectStore({ dataDir });
+    const listed = kind === 'backup' ? await reader.listBackups() : await reader.listTrash();
+    expect(listed.map((e) => e.id).sort()).toEqual(saved.map((e) => e.id).sort());
+    await Promise.all(saved.map(async (entry) => {
+      if (kind === 'backup') {
+        await rm(entry.originalPath);
+        await reader.restoreBackup(entry.id);
+      } else {
+        await reader.restoreTrash(entry.id);
+      }
+    }));
+    expect(await reader.listTrash()).toEqual([]);
+    expect(await Promise.all(docs.map((file) => readFile(file, 'utf8')))).toEqual(docs.map((_, i) => String(i)));
+  });
+
+  it('回收站按请求顺序执行恢复、清空和新移入，失败的恢复不阻断后续操作', async () => {
+    const [a, b, c] = ['a', 'b', 'c'].map((name) => join(dataDir, name));
+    for (const file of [a, b, c]) await writeFile(file, file);
+    const first = await store.trash('p_1', a, 'test');
+    await store.trash('p_2', b, 'test');
+    const [restored, duplicate, purged, added] = await Promise.all([
+      store.restoreTrash(first.id),
+      store.restoreTrash(first.id).catch((error: Error) => error.message),
+      store.purgeTrash(),
+      store.trash('p_3', c, 'test'),
+    ]);
+    expect(restored.restoredTo).toBe(a);
+    expect(duplicate).toContain('不存在');
+    expect(purged).toBe(1);
+    expect(await store.listTrash()).toEqual([added]);
+    expect(await readFile(a, 'utf8')).toBe(a);
+    expect(await readFile(added.trashedPath, 'utf8')).toBe(c);
+  });
+
+  it('清空中途失败时保留未删除的条目，后续仍能移入和恢复', async () => {
+    const file = join(dataDir, 'doc.md');
+    await writeFile(file, 'first');
+    await store.trash('p_1', file, 'test');
+    await writeFile(file, 'second');
+    const blocked = await store.trash('p_2', file, 'test');
+    // 普通文件变成了目录，不能递归删除。
+    await rm(blocked.trashedPath);
+    await mkdir(blocked.trashedPath);
+    await expect(store.purgeTrash()).rejects.toThrow();
+    expect(await store.listTrash()).toEqual([blocked]);
+    await writeFile(file, 'third');
+    const next = await store.trash('p_3', file, 'test');
+    await store.restoreTrash(next.id);
+    expect(await readFile(file, 'utf8')).toBe('third');
+    expect(await store.listTrash()).toEqual([blocked]);
+  });
+
+  it('清单损坏不能当空清单覆盖，也不能先移走原文件', async () => {
+    const file = join(dataDir, 'notes.md');
+    const manifest = join(store.trashDir, 'manifest.json');
+    await writeFile(file, 'original');
+    await writeFile(manifest, '{broken');
+    await expect(store.trash('p_1', file, 'test')).rejects.toThrow();
+    expect(await readFile(manifest, 'utf8')).toBe('{broken');
+    expect(await readFile(file, 'utf8')).toBe('original');
+  });
+
   it('长文件名能备份、恢复，并能从回收站取回被替换版', async () => {
     const file = join(dataDir, 'x'.repeat(252) + '.md');
     await writeFile(file, 'old');
