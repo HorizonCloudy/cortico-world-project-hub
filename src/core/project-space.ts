@@ -203,10 +203,10 @@ export class ProjectSpace {
     let preimage: { id: string } | null = null;
     if (existing) {
       const resolved = await sandbox.resolveForRead(at.root, at.rel);
-      // 前像 WAL:先记原内容,写成功才提交;失败则中止,崩溃时按哈希对账。
-      preimage = await this.deps.preimages.begin(project.id, resolved.absolute, 'doc.write');
-      // 备份清单继续保留,面板的备份恢复流程仍可用。
-      backupId = (await this.deps.store.backup(project.id, resolved.absolute)).id;
+      // 备份失败时目标尚未写入，不能留下重启时可能误判的 pending 记录。
+      const backup = await this.deps.store.backup(project.id, resolved.absolute);
+      backupId = backup.id;
+      preimage = await this.deps.preimages.begin(project.id, resolved.absolute, 'doc.write', backup.backupPath);
     }
     let result: { existed: boolean; bytes: number; sha256: string };
     try {

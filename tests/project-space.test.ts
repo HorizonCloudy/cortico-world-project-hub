@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +38,34 @@ afterEach(async () => {
 const project = () => ({ id: 'p_1234abcd', rootDir: root });
 
 describe('ProjectSpace', () => {
+  it('备份失败后再手动编辑，重启对账不能把失败的操作算成已提交', async () => {
+    const file = join(root, 'notes.md');
+    await writeFile(file, 'old');
+    const failure = Object.assign(new Error('backup failed'), { code: 'ENOSPC' });
+    vi.spyOn(store, 'backup').mockRejectedValueOnce(failure);
+    await expect(space.write(project(), 'notes.md', 'unwritten', { mode: 'replace', overwriteOk: true })).rejects.toBe(failure);
+    expect(await readFile(file, 'utf8')).toBe('old');
+    await writeFile(file, 'external edit');
+    const log = new PreimageLog({ dataDir: join(base, 'data') });
+    expect((await log.reconcile()).committed).toBe(0);
+    expect((await log.list()).some((r) => r.status === 'pending' || r.status === 'committed')).toBe(false);
+    expect(await readFile(file, 'utf8')).toBe('external edit');
+  });
+
+  it('备份快照无法读取时停止覆盖，不创建撤销记录', async () => {
+    const file = join(root, 'notes.md');
+    await writeFile(file, 'original');
+    const backup = store.backup.bind(store);
+    vi.spyOn(store, 'backup').mockImplementationOnce(async (...args) => {
+      const entry = await backup(...args);
+      await rm(entry.backupPath);
+      return entry;
+    });
+    await expect(space.write(project(), 'notes.md', 'next', { mode: 'replace', overwriteOk: true })).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(file, 'utf8')).toBe('original');
+    expect(await new PreimageLog({ dataDir: join(base, 'data') }).list()).toEqual([]);
+  });
+
   it('写读往返;覆盖时有前像与备份,并且限速只在这里发生', async () => {
     await space.write(project(), 'a.md', 'v1', { mode: 'create', overwriteOk: true });
     const second = await space.write(project(), 'a.md', 'v2', { mode: 'replace', overwriteOk: true });

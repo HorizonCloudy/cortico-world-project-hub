@@ -77,12 +77,13 @@ export class PreimageLog {
     return out;
   }
 
-  /** 写前调用：保存目标当前内容，登记一条 pending。目标不存在时返回 null（没有可撤销的前像）。 */
-  async begin(projectId: string, absPath: string, action: string): Promise<PreimageRecord | null> {
+  /** 有备份时复用同一份快照，不在备份后重新打开可能已被编辑或移走的目标。 */
+  async begin(projectId: string, absPath: string, action: string, backupPath?: string): Promise<PreimageRecord | null> {
     let buf: Buffer;
     try {
-      buf = await fs.readFile(absPath);
-    } catch {
+      buf = await fs.readFile(backupPath ?? absPath);
+    } catch (error) {
+      if (backupPath !== undefined) throw error;
       return null;
     }
     const blobSha = this.sha(buf);
