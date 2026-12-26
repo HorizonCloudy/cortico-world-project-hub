@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Project } from '../src/core/model.ts';
@@ -93,6 +93,92 @@ describe('ProjectStore', () => {
     await store.appendAudit({ ts: '2026-01-01T00:00:00Z', actor: 'human', action: 'a', result: 'ok' });
     await store.appendAudit({ ts: '2026-01-02T00:00:00Z', actor: 'ai', action: 'b', result: 'ok' });
     expect((await store.readAudit(10)).map((e) => e.action)).toEqual(['b', 'a']);
+  });
+
+  it('长文件名能备份、恢复，并能从回收站取回被替换版', async () => {
+    const file = join(dataDir, 'x'.repeat(252) + '.md');
+    await writeFile(file, 'old');
+    const backup = await store.backup('p_1234abcd', file);
+    await writeFile(file, 'new');
+    const { replacedTo } = await store.restoreBackup(backup.id);
+    expect(await readFile(file, 'utf8')).toBe('old');
+    expect(await readFile(replacedTo!, 'utf8')).toBe('new');
+    const [trashed] = await store.listTrash();
+    expect(trashed.originalPath).toBe(file);
+    await rm(file);
+    await store.restoreTrash(trashed.id);
+    expect(await readFile(file, 'utf8')).toBe('new');
+  });
+
+  it('移入回收站失败时停止恢复，不能覆盖当前内容', async () => {
+    const file = join(dataDir, 'notes.md');
+    await writeFile(file, 'old');
+    const backup = await store.backup('p_1234abcd', file);
+    await writeFile(file, 'new');
+    vi.spyOn(store, 'trash').mockRejectedValueOnce(new Error('trash unavailable'));
+    await expect(store.restoreBackup(backup.id)).rejects.toThrow('trash unavailable');
+    expect(await readFile(file, 'utf8')).toBe('new');
+  });
+
+  it('恢复时备份文件已经缺失，当前文档应留在原位', async () => {
+    const file = join(dataDir, 'doc.md');
+    await writeFile(file, 'old');
+    const backup = await store.backup('p_1234abcd', file);
+    await rm(backup.backupPath);
+    await writeFile(file, 'new');
+    await expect(store.restoreBackup(backup.id)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(file, 'utf8')).toBe('new');
+    expect(await store.listTrash()).toHaveLength(0);
+  });
+
+  it('备份或目标被替换成目录时拒绝恢复，不移走任何文件', async () => {
+    const file = join(dataDir, 'doc.md');
+    await writeFile(file, 'old');
+    const backup = await store.backup('p_1234abcd', file);
+    await rm(file);
+    await mkdir(file);
+    await expect(store.restoreBackup(backup.id)).rejects.toThrow('普通文件');
+    await rm(file, { recursive: true });
+    await writeFile(file, 'current');
+    await rm(backup.backupPath);
+    await mkdir(backup.backupPath);
+    await expect(store.restoreBackup(backup.id)).rejects.toThrow('普通文件');
+    expect(await readFile(file, 'utf8')).toBe('current');
+    expect(await store.listTrash()).toHaveLength(0);
+  });
+
+  it('恢复过程中其他程序补建目标时不覆盖，保留备份与移入回收站的版本', async () => {
+    const file = join(dataDir, 'doc.md');
+    await writeFile(file, 'old');
+    const backup = await store.backup('p_1234abcd', file);
+    await writeFile(file, 'new');
+    const move = store.trash.bind(store);
+    vi.spyOn(store, 'trash').mockImplementationOnce(async (...args) => {
+      const entry = await move(...args);
+      await writeFile(file, 'external', { flag: 'wx' });
+      return entry;
+    });
+    await expect(store.restoreBackup(backup.id)).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(await readFile(file, 'utf8')).toBe('external');
+    expect(await readFile(backup.backupPath, 'utf8')).toBe('old');
+    expect(await readFile((await store.listTrash())[0].trashedPath, 'utf8')).toBe('new');
+  });
+
+  it('按旧清单的文件路径恢复旧版备份和回收站条目', async () => {
+    const id = 'p_1234abcd';
+    const dest = join(dataDir, 'restored.md');
+    const backupPath = join(store.backupsDir, 'b_12345678-restored.md');
+    const trashedPath = join(store.trashDir, 't_12345678-other.md');
+    const other = join(dataDir, 'other.md');
+    const base = { projectId: id, ts: store.now() };
+    await writeFile(backupPath, 'legacy backup');
+    await writeFile(trashedPath, 'legacy trash');
+    await writeFile(join(store.backupsDir, 'manifest.json'), JSON.stringify([{ ...base, id: 'b_12345678', originalPath: dest, backupPath }]));
+    await writeFile(join(store.trashDir, 'manifest.json'), JSON.stringify([{ ...base, id: 't_12345678', originalPath: other, trashedPath, reason: 'test' }]));
+    await store.restoreBackup('b_12345678');
+    await store.restoreTrash('t_12345678');
+    expect(await readFile(dest, 'utf8')).toBe('legacy backup');
+    expect(await readFile(other, 'utf8')).toBe('legacy trash');
   });
 
   it('备份→修改→恢复:原文件回到备份内容,当前版本进回收站', async () => {

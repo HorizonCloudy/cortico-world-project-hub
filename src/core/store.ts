@@ -7,8 +7,8 @@
  * - 追加式审计 `audit.jsonl`,启动时按保留天数清理;
  * - 覆盖前备份、删除只进回收站,两者都有 manifest 可恢复。
  */
-import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { newId, parseProject, summarize, type Project, type ProjectSummary } from './model.ts';
 import { writeFileAtomic, writeJsonAtomic } from './persist.ts';
@@ -504,6 +504,7 @@ export class ProjectStore {
     await writeJsonAtomic(file, list);
   }
 
+  // 原文件名可能已达上限。备份、回收站只在清单保留原路径，旧清单仍按记录的路径读取。
   async backup(projectId: string, absPath: string): Promise<BackupEntry> {
     const st = await fs.stat(absPath);
     if (!st.isFile()) throw new StoreError('只能备份普通文件');
@@ -511,8 +512,8 @@ export class ProjectStore {
     const ts = this.now();
     const destDir = path.join(this.backupsDir, safeId(projectId));
     await fs.mkdir(destDir, { recursive: true });
-    const dest = path.join(destDir, `${id}-${path.basename(absPath)}`);
-    await fs.copyFile(absPath, dest);
+    const dest = path.join(destDir, `${id}-${randomUUID()}`);
+    await fs.copyFile(absPath, dest, constants.COPYFILE_EXCL);
     const entry: BackupEntry = { id, projectId, originalPath: absPath, backupPath: dest, ts };
     const manifest = await this.readManifest<BackupEntry>(this.backupManifest);
     manifest.push(entry);
@@ -529,16 +530,22 @@ export class ProjectStore {
     const manifest = await this.readManifest<BackupEntry>(this.backupManifest);
     const entry = manifest.find((e) => e.id === id);
     if (!entry) throw new StoreError(`备份不存在:${id}`);
+    // 先确认备份可读。只有原位置确实不存在时才能跳过回收站。
+    if (!(await fs.lstat(entry.backupPath)).isFile()) throw new StoreError('备份不是普通文件，已停止恢复');
+    await fs.access(entry.backupPath, constants.R_OK);
     await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
+    const current = await fs.lstat(entry.originalPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
     let replacedTo: string | undefined;
-    try {
-      await fs.stat(entry.originalPath);
+    if (current) {
+      if (!current.isFile()) throw new StoreError('原位置不是普通文件，已停止恢复');
       const trashed = await this.trash(entry.projectId, entry.originalPath, `restore-backup:${id}`);
       replacedTo = trashed.trashedPath;
-    } catch {
-      // 原位置没有文件,直接恢复。
     }
-    await fs.copyFile(entry.backupPath, entry.originalPath);
+    // 移入回收站后，其他程序可能抢先保存了新文件。
+    await fs.copyFile(entry.backupPath, entry.originalPath, constants.COPYFILE_EXCL);
     return { restoredTo: entry.originalPath, replacedTo };
   }
 
@@ -547,7 +554,7 @@ export class ProjectStore {
     const ts = this.now();
     const destDir = path.join(this.trashDir, safeId(projectId));
     await fs.mkdir(destDir, { recursive: true });
-    const dest = path.join(destDir, `${id}-${path.basename(absPath)}`);
+    const dest = path.join(destDir, `${id}-${randomUUID()}`);
     await fs.rename(absPath, dest);
     const entry: TrashEntry = { id, projectId, originalPath: absPath, trashedPath: dest, ts, reason };
     const manifest = await this.readManifest<TrashEntry>(this.trashManifest);
