@@ -260,6 +260,7 @@ function makeText(zh) {
     trashModalTitle: pickOne('回收站', 'Trash'),
     activityModalTitle: pickOne('活动与审计', 'Activity & audit'),
     restore: pickOne('恢复', 'Restore'),
+    retryCleanup: pickOne('已恢复，重试清理', 'Restored · retry cleanup'),
     purge: pickOne('清空回收站', 'Empty trash'),
     purgeConfirm: pickOne('这会永久删除回收站里的全部文件，不可撤销。', 'This permanently deletes every file in the trash. It cannot be undone.'),
     confirmRestore: pickOne('恢复会覆盖当前位置的同名文件（旧文件先进回收站）。继续？', 'Restoring overwrites the current file (the old one goes to the trash first). Continue?'),
@@ -1056,6 +1057,7 @@ function mountOverview(ctx) {
   let activity = [];
   let filter = 'active';
   let emptyMode = 'create';
+  let creationNotice = '';
   let modal = null;
   let loading = false;
 
@@ -1122,6 +1124,19 @@ function mountOverview(ctx) {
     } finally {
       loading = false;
     }
+  }
+
+  function reportCreation(project) {
+    creationNotice = '';
+    if (!project.scaffoldWarning) {
+      toast(ctx, t.created, 'plain');
+      return;
+    }
+    creationNotice = project.scaffoldWarning === 'unsupported-links'
+      ? L(`「${project.name}」已创建，但初始文档未全部生成。当前目录不支持硬链接。请先确认存储位置支持硬链接，再让 AI 补齐缺少的文档。`,
+          `Created “${project.name}” with incomplete starter documents. This folder does not support hard links. Once hard links are available, ask the AI to add the missing documents.`)
+      : L(`「${project.name}」已创建，请检查初始文档是否齐全。如果有缺失，请检查目录和写入权限，再让 AI 补齐。`,
+          `Created “${project.name}”. Check the starter documents. If any are missing, check the folder and write permissions, then ask the AI to add them.`);
   }
 
   function topbar() {
@@ -1279,7 +1294,7 @@ function mountOverview(ctx) {
         if (!n) { toast(ctx, t.projectNamePh, 'plain'); return; }
         const created = await call(ctx, t, 'create', [{ name: n, summary: summary.value, parentDir: parent.value, folder: folder.value }]);
         if (!created) return;
-        toast(ctx, t.created, 'plain');
+        reportCreation(created);
         m.close();
         if (onDone) onDone(created);
       };
@@ -1669,7 +1684,7 @@ function mountOverview(ctx) {
         if (!n) { toast(ctx, t.projectNamePh, 'plain'); return; }
         const res = await call(ctx, t, 'create', [{ name: n, summary: summary.value, parentDir: parent.value, folder: folder.value }]);
         if (!res) return;
-        toast(ctx, t.created, 'plain');
+        reportCreation(res);
         await load(false);
       };
       name.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void submit(); });
@@ -1729,6 +1744,16 @@ function mountOverview(ctx) {
   function render() {
     if (!state) return;
     const nodes = [topbar()];
+    if (creationNotice) {
+      const notice = h(ui, 'div', 'ph-modebanner ph-banner--warn');
+      notice.setAttribute('role', 'status');
+      notice.append(
+        icon(ui, 'info', 'ph-modebanner__icon'),
+        h(ui, 'span', 'ph-modebanner__text', creationNotice),
+        button(ctx, t.close, 'ph-btn ph-btn--ghost ph-btn--sm', () => { creationNotice = ''; notice.remove(); }),
+      );
+      nodes.push(notice);
+    }
     if (!state.managedDirs || !state.managedDirs.length) nodes.push(onboarding());
     else if (!state.projects || !state.projects.length) nodes.push(emptyState());
     else {
@@ -2187,7 +2212,7 @@ function mountProject(ctx) {
       }
       m.body.append(verdictRow);
     }
-    if (proposal && (proposal.status === 'approved' || proposal.status === 'rejected')) {
+    if (proposal) {
       // 修订链双向可见:新稿能回看旧稿，旧稿能定位新稿。
       if (proposal.revisionOf) {
         const origin = (project.proposals || []).find((item) => item.id === proposal.revisionOf);
@@ -2196,6 +2221,15 @@ function mountProject(ctx) {
         if (origin) line.append(button(ctx, L('查看旧稿', 'View the original'), 'ph-btn ph-btn--ghost ph-btn--sm', () => openProposalModal(origin)));
         m.body.append(line);
       }
+      for (const successor of project.proposals || []) {
+        if (successor.revisionOf !== proposal.id) continue;
+        const line = h(ui, 'div', 'ph-decision__note');
+        line.append(h(ui, 'span', null, L(`已有修订稿:${successor.id}`, `Revised by: ${successor.id}`)));
+        line.append(button(ctx, L('查看修订稿', 'View the revision'), 'ph-btn ph-btn--ghost ph-btn--sm', () => openProposalModal(successor)));
+        m.body.append(line);
+      }
+    }
+    if (proposal && (proposal.status === 'approved' || proposal.status === 'rejected')) {
       // 决定之后由谁继续:默认等用户，也可以明确交给 AI(同一决定只会接续一次)。
       const handover = h(ui, 'div', 'ph-stack');
       handover.append(h(ui, 'div', 'ph-decision__note', L('下一步由你决定:默认等待你的指示;也可以交给 AI 继续。', 'The next step is yours: it waits for you by default, or you can hand it to the AI.')));
@@ -2216,14 +2250,6 @@ function mountProject(ctx) {
         await loadProject();
       }));
       m.body.append(handover);
-    } else if (proposal) {
-      const successor = (project.proposals || []).find((item) => item.revisionOf === proposal.id);
-      if (successor) {
-        const line = h(ui, 'div', 'ph-decision__note');
-        line.append(h(ui, 'span', null, L(`已有修订稿:${successor.id}`, `Revised by: ${successor.id}`)));
-        line.append(button(ctx, L('查看修订稿', 'View the revision'), 'ph-btn ph-btn--ghost ph-btn--sm', () => openProposalModal(successor)));
-        m.body.append(line);
-      }
     }
     m.foot.append(modalActions(ui,
       button(ctx, t.reject, 'ph-btn ph-btn--outline', () => decide('rejected')),
@@ -2323,9 +2349,8 @@ function mountProject(ctx) {
           const ok = await confirmAction(ctx, { title: t.restore, body: t.confirmRestore, danger: true });
           if (!ok) return;
           const res = await call(ctx, t, 'restoreBackup', [b.id]);
-          if (res === undefined) return;
-          toast(ctx, t.restore, 'plain');
-          closeModal();
+          if (res !== undefined) toast(ctx, t.restore, 'plain');
+          m.close();
           await loadProject();
         };
         row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
@@ -2339,12 +2364,11 @@ function mountProject(ctx) {
         txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', item.originalPath), h(ui, 'div', 'ph-listrow__meta', fmtClock(ctx, item.ts)));
         const restore = async () => {
           const res = await call(ctx, t, 'restoreTrash', [item.id]);
-          if (res === undefined) return;
-          toast(ctx, t.restore, 'plain');
-          closeModal();
+          if (res !== undefined) toast(ctx, t.restore, 'plain');
+          m.close();
           await loadProject();
         };
-        row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
+        row.append(txt, button(ctx, item.cleanupPending ? t.retryCleanup : t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
         holder.append(row);
       }
     }
@@ -2354,9 +2378,8 @@ function mountProject(ctx) {
         const ok = await confirmAction(ctx, { title: t.purge, body: t.purgeConfirm, danger: true });
         if (!ok) return;
         const res = await call(ctx, t, 'purgeTrash');
-        if (res === undefined) return;
-        toast(ctx, t.removed, 'plain');
-        closeModal();
+        if (res !== undefined) toast(ctx, t.removed, 'plain');
+        m.close();
         await loadProject();
       };
       foot.push(button(ctx, t.purge, 'ph-btn ph-btn--danger', purge));
@@ -2368,12 +2391,18 @@ function mountProject(ctx) {
   function decisionCard() {
     const card = h(ui, 'section', 'ph-card ph-decision');
     const proposals = [...(project.proposals || [])];
-    const ranked = [
-      ...proposals.filter((p) => p.status === 'review'),
-      ...proposals.filter((p) => p.status === 'draft'),
-      ...proposals.filter((p) => !['review', 'draft'].includes(p.status)),
-    ];
-    const active = ranked[0] || null;
+    // 待审、草稿优先。都已决定时，沿第一项的修订链前进，不让无关提案抢占主卡。
+    let active = proposals.find((p) => p.status === 'review') || proposals.find((p) => p.status === 'draft');
+    if (!active) {
+      active = proposals[0];
+      // 提案按创建顺序追加；同一稿有多份修订时，优先最后提交的分支。
+      const revisions = new Map(proposals.filter((p) => p.revisionOf).map((p) => [p.revisionOf, p]));
+      const seen = new Set();
+      while (active && revisions.has(active.id) && !seen.has(active.id)) {
+        seen.add(active.id);
+        active = revisions.get(active.id);
+      }
+    }
     if (!active) {
       card.append(h(ui, 'div', 'ph-decision__kicker', t.noProposalTitle));
       card.append(h(ui, 'h3', 'ph-decision__title', t.noProposalTitle));
@@ -2759,8 +2788,8 @@ function mountDelegate(ctx) {
     loading = true;
     try {
       const next = opts && opts.silent ? await quiet(ctx, 'state', [], null) : await call(ctx, t, 'state');
-      if (!next) return;
-      state = {
+      if (!next || ctx.signal?.aborted) return;
+      const snapshot = {
         harnesses: Array.isArray(next.harnesses) ? next.harnesses : [],
         pending: Array.isArray(next.pending) ? next.pending : [],
         runs: Array.isArray(next.runs) ? next.runs : [],
@@ -2770,6 +2799,8 @@ function mountDelegate(ctx) {
         executionMode: next.executionMode === 'self-review' ? 'self-review' : 'require-approval',
         health: Array.isArray(next.health) ? next.health : [],
       };
+      if (opts?.silent && JSON.stringify(snapshot) === JSON.stringify(state)) return;
+      state = snapshot;
       render();
     } finally {
       loading = false;
@@ -2777,20 +2808,20 @@ function mountDelegate(ctx) {
     }
   }
 
-  /**
-   * 还有待审或运行中的运行时，每 2 秒自动刷新一次，列表和详情保持一致;
-   * 没有活动运行或面板已切走(ctx.root 不再连着文档)就停。
-   */
+  // 空闲时仍需发现从其他入口发来的首个请求。离开面板后不再查询。
+  const connected = () => !ctx.signal?.aborted && ctx.root.isConnected && panel.isConnected;
+  ctx.signal?.addEventListener('abort', () => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+  }, { once: true });
+
   function scheduleRefresh() {
     if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-    if (!state || !ctx.root.isConnected) return;
+    if (!state || !connected()) return;
     const active = state.pending.length > 0 || state.runs.some((run) => ['pending-approval', 'running'].includes(run.status));
-    if (!active) return;
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
-      if (!ctx.root.isConnected) return;
-      void load({ silent: true });
-    }, 2000);
+      if (connected()) void load({ silent: true });
+    }, active ? 2000 : 5000);
   }
 
   function harnessById(id) { return state.harnesses.find((h) => h.id === id) || null; }
@@ -3092,7 +3123,7 @@ function mountSettings(ctx) {
     return next;
   }
 
-  async function load() {
+  async function load(keepDraft = false) {
     const next = await call(ctx, t, 'state');
     if (!next) return;
     state = {
@@ -3103,7 +3134,7 @@ function mountSettings(ctx) {
       backups: Array.isArray(next.backups) ? next.backups : [],
       trash: Array.isArray(next.trash) ? next.trash : [],
     };
-    draft = buildDraft(state.config);
+    if (!keepDraft) draft = buildDraft(state.config);
     const events = await quiet(ctx, 'audit', [100], []);
     auditEvents = Array.isArray(events) ? events : [];
     render();
@@ -3249,10 +3280,9 @@ function mountSettings(ctx) {
         const ok = await confirmAction(ctx, { title: t.restore, body: t.confirmRestore, danger: true });
         if (!ok) return;
         const res = await call(ctx, t, 'restoreBackup', [b.id]);
-        if (res === undefined) return;
-        toast(ctx, t.restore, 'plain');
-        closeModal();
-        await load();
+        if (res !== undefined) toast(ctx, t.restore, 'plain');
+        m.close();
+        await load(true);
       };
       row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
       list.append(row);
@@ -3271,12 +3301,11 @@ function mountSettings(ctx) {
       txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', item.originalPath), h(ui, 'div', 'ph-listrow__meta', `${fmtClock(ctx, item.ts)}${item.reason ? ` · ${item.reason}` : ''}`));
       const restore = async () => {
         const res = await call(ctx, t, 'restoreTrash', [item.id]);
-        if (res === undefined) return;
-        toast(ctx, t.restore, 'plain');
-        closeModal();
-        await load();
+        if (res !== undefined) toast(ctx, t.restore, 'plain');
+        m.close();
+        await load(true);
       };
-      row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
+      row.append(txt, button(ctx, item.cleanupPending ? t.retryCleanup : t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
       list.append(row);
     }
     m.body.append(list);
@@ -3284,10 +3313,9 @@ function mountSettings(ctx) {
       const ok = await confirmAction(ctx, { title: t.purge, body: t.purgeConfirm, danger: true });
       if (!ok) return;
       const res = await call(ctx, t, 'purgeTrash');
-      if (res === undefined) return;
-      toast(ctx, t.removed, 'plain');
-      closeModal();
-      await load();
+      if (res !== undefined) toast(ctx, t.removed, 'plain');
+      m.close();
+      await load(true);
     };
     m.foot.append(modalActions(ui, button(ctx, t.purge, 'ph-btn ph-btn--danger', purge), button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
   }
@@ -3545,7 +3573,8 @@ function mountSettings(ctx) {
         return select;
       };
       const picked = (select) => [...select.selectedOptions].map((option) => option.value);
-      const codeInput = textInput(ui, '', L('错误码/场景', 'Error code'));
+      const scenarioInput = textInput(ui, '', L('场景描述', 'Scenario'));
+      const codeInput = textInput(ui, '', L('错误码或工具名', 'Error code or tool name'));
       const expectSelect = multiSelect(L('必须注入的卡', 'Cards that must be injected'));
       const forbidSelect = multiSelect(L('禁止注入的卡', 'Cards that must not be injected'));
       const expectWrap = h(ui, 'div', 'ph-field');
@@ -3554,7 +3583,8 @@ function mountSettings(ctx) {
       forbidWrap.append(h(ui, 'div', 'ph-field__label', L('禁止注入的卡(按住 Ctrl 可多选)', 'Must not be injected (Ctrl for multi-select)')), forbidSelect);
       const form = h(ui, 'div', 'ph-evalform');
       form.append(
-        codeInput,
+        field(ui, L('场景描述（可选）', 'Scenario (optional)'), scenarioInput),
+        field(ui, L('错误码或工具名（可选）', 'Error code or tool name (optional)'), codeInput),
         expectWrap,
         forbidWrap,
         button(ctx, L('添加用例', 'Add case'), 'ph-btn ph-btn--outline ph-btn--sm', async () => {
@@ -3570,7 +3600,7 @@ function mountSettings(ctx) {
             return;
           }
           const res = await call(ctx, t, 'evalCaseAdd', [
-            { code: codeInput.value.trim(), expect: expectIds, forbid: forbidIds },
+            { text: scenarioInput.value.trim(), code: codeInput.value.trim(), expect: expectIds, forbid: forbidIds },
           ]);
           if (res !== undefined) {
             ui.toast(L('已添加', 'Added'), 'ok');

@@ -7,8 +7,8 @@
  * - 追加式审计 `audit.jsonl`,启动时按保留天数清理;
  * - 覆盖前备份、删除只进回收站,两者都有 manifest 可恢复。
  */
-import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { newId, parseProject, summarize, type Project, type ProjectSummary } from './model.ts';
 import { writeFileAtomic, writeJsonAtomic } from './persist.ts';
@@ -47,6 +47,8 @@ export interface TrashEntry {
   trashedPath: string;
   ts: string;
   reason: string;
+  /** 已恢复到原位置，后续只需清理回收站副本。 */
+  cleanupPending?: true;
 }
 
 export interface BackupEntry {
@@ -87,6 +89,30 @@ function auditHash(prev: string, event: unknown): string {
   return createHash('sha256').update(`${prev}:${JSON.stringify(event)}`).digest('hex').slice(0, 16);
 }
 
+// 先在目标卷上准备独立副本，避免读到半份文件或与回收站内容共享修改。
+// 链接成功才发布；硬链接不可用时不能退回到直接写目标。
+async function publishCopy(source: string, target: string, beforePublish?: () => Promise<void>): Promise<void> {
+  const dir = await fs.mkdtemp(path.join(path.dirname(target), '.project-hub-'));
+  const temp = path.join(dir, 'copy');
+  try {
+    await fs.copyFile(source, temp, constants.COPYFILE_EXCL);
+    if (beforePublish) {
+      // 先确认该卷支持硬链接，避免移动当前文档后才发现无法恢复。
+      await fs.link(temp, path.join(dir, 'probe'));
+      await beforePublish();
+    }
+    await fs.link(temp, target);
+  } catch (error) {
+    if (['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw new StoreError('无法安全恢复完整文件，请检查目标目录是否支持硬链接。');
+    }
+    throw error;
+  } finally {
+    // 清理仅限本次独占创建的暂存目录。发布后的清理错误不能触发再次覆盖。
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 export class ProjectStore {
   readonly root: string;
   readonly projectsDir: string;
@@ -96,7 +122,8 @@ export class ProjectStore {
   private readonly backupManifest: string;
   private readonly trashManifest: string;
   private readonly clock: () => Date;
-  private readonly locks = new Map<string, Promise<unknown>>();
+  // 一个进程内的多个实例可能使用同一份清单。项目文件与两种清单按绝对路径分别排队。
+  private static readonly locks = new Map<string, Promise<unknown>>();
   /** 审计追加串行化:并行追加会各自读到同一个 prev,把哈希链写断。 */
   private auditQueue: Promise<void> = Promise.resolve();
 
@@ -125,15 +152,17 @@ export class ProjectStore {
     return path.join(this.projectsDir, `${safeId(id)}.json`);
   }
 
-  private async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.locks.get(key) ?? Promise.resolve();
+  private async withLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
+    const key = path.resolve(file);
+    const locks = ProjectStore.locks;
+    const prev = locks.get(key) ?? Promise.resolve();
     const run = prev.catch(() => {}).then(fn);
     const tail = run.catch(() => {});
-    this.locks.set(key, tail);
+    locks.set(key, tail);
     try {
       return await run;
     } finally {
-      if (this.locks.get(key) === tail) this.locks.delete(key);
+      if (locks.get(key) === tail) locks.delete(key);
     }
   }
 
@@ -185,7 +214,7 @@ export class ProjectStore {
   async create(project: Project): Promise<Project> {
     await this.ensure();
     const parsed = parseProject(project);
-    return this.withLock(parsed.id, async () => {
+    return this.withLock(this.file(parsed.id), async () => {
       if (await this.exists(parsed.id)) throw new StoreError(`项目已存在:${parsed.id}`);
       await writeJsonAtomic(this.file(parsed.id), parsed);
       return parsed;
@@ -202,7 +231,7 @@ export class ProjectStore {
     mutate: (project: Project) => void,
     meta: { actor: AuditActor; action: string; detail?: string; audit?: boolean },
   ): Promise<Project> {
-    return this.withLock(id, async () => {
+    return this.withLock(this.file(id), async () => {
       const project = await this.get(id);
       if (expectedRevision !== undefined && expectedRevision !== project.revision) {
         throw new RevisionConflictError(project.revision, expectedRevision);
@@ -490,34 +519,65 @@ export class ProjectStore {
     }
   }
 
+  private validEntry(item: unknown, file: string): boolean {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const e = item as Record<string, unknown>;
+    if (typeof e.id !== 'string' || !ID.test(e.id) || typeof e.projectId !== 'string' || !ID.test(e.projectId)) return false;
+    if (typeof e.ts !== 'string' || !Number.isFinite(Date.parse(e.ts))) return false;
+    const absolute = (v: unknown): v is string => typeof v === 'string' && !v.includes('\0') && path.isAbsolute(v);
+    if (!absolute(e.originalPath)) return false;
+    const trash = file === this.trashManifest;
+    if (trash && (typeof e.reason !== 'string' || (e.cleanupPending !== undefined && e.cleanupPending !== true))) return false;
+    const stored = trash ? e.trashedPath : e.backupPath;
+    if (!absolute(stored) || path.normalize(stored) !== stored || stored === e.originalPath) return false;
+    // 旧版可以直接存放在清单旁边，新版按项目分目录。
+    const root = path.dirname(file);
+    return path.basename(stored).startsWith(e.id + '-') &&
+      (path.dirname(stored) === root || path.dirname(stored) === path.join(root, e.projectId));
+  }
+
   private async readManifest<T>(file: string): Promise<T[]> {
+    let raw: string;
     try {
-      const data: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
-      if (!Array.isArray(data)) return [];
-      return data.filter((x): x is T => !!x && typeof x === 'object');
-    } catch {
-      return [];
+      raw = await fs.readFile(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
     }
+    const data: unknown = JSON.parse(raw);
+    if (!Array.isArray(data) || !data.every((x) => this.validEntry(x, file)) ||
+        new Set(data.map((x) => x.id)).size !== data.length) {
+      throw new StoreError('清单格式错误，已停止操作');
+    }
+    return data;
   }
 
-  private async writeManifest<T>(file: string, list: T[]): Promise<void> {
-    await writeJsonAtomic(file, list);
+  // 只排队最后的写入仍会用旧清单覆盖新记录。读、修改、写回必须在同一把锁内。
+  private updateManifest<T, R>(file: string, change: (entries: T[]) => Promise<R>): Promise<R> {
+    return this.withLock(file, async () => {
+      const entries = await this.readManifest<T>(file);
+      const result = await change(entries);
+      await writeJsonAtomic(file, entries);
+      return result;
+    });
   }
 
+  // 原文件名可能已达上限。备份、回收站只在清单保留原路径，旧清单仍按记录的路径读取。
   async backup(projectId: string, absPath: string): Promise<BackupEntry> {
-    const st = await fs.stat(absPath);
-    if (!st.isFile()) throw new StoreError('只能备份普通文件');
-    const id = newId('b');
-    const ts = this.now();
-    const destDir = path.join(this.backupsDir, safeId(projectId));
-    await fs.mkdir(destDir, { recursive: true });
-    const dest = path.join(destDir, `${id}-${path.basename(absPath)}`);
-    await fs.copyFile(absPath, dest);
-    const entry: BackupEntry = { id, projectId, originalPath: absPath, backupPath: dest, ts };
-    const manifest = await this.readManifest<BackupEntry>(this.backupManifest);
-    manifest.push(entry);
-    await this.writeManifest(this.backupManifest, manifest);
-    return entry;
+    return this.updateManifest<BackupEntry, BackupEntry>(this.backupManifest, async (manifest) => {
+      const st = await fs.stat(absPath);
+      if (!st.isFile()) throw new StoreError('只能备份普通文件');
+      const id = newId('b');
+      if (manifest.some((item) => item.id === id)) throw new StoreError('清单条目编号重复，请重试');
+      const ts = this.now();
+      const destDir = path.join(this.backupsDir, safeId(projectId));
+      await fs.mkdir(destDir, { recursive: true });
+      const dest = path.join(destDir, `${id}-${randomUUID()}`);
+      await fs.copyFile(absPath, dest, constants.COPYFILE_EXCL);
+      const entry: BackupEntry = { id, projectId, originalPath: absPath, backupPath: dest, ts };
+      manifest.push(entry);
+      return entry;
+    });
   }
 
   async listBackups(): Promise<BackupEntry[]> {
@@ -529,31 +589,36 @@ export class ProjectStore {
     const manifest = await this.readManifest<BackupEntry>(this.backupManifest);
     const entry = manifest.find((e) => e.id === id);
     if (!entry) throw new StoreError(`备份不存在:${id}`);
+    // 先确认备份可读。只有原位置确实不存在时才能跳过回收站。
+    if (!(await fs.lstat(entry.backupPath)).isFile()) throw new StoreError('备份不是普通文件，已停止恢复');
+    await fs.access(entry.backupPath, constants.R_OK);
     await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
+    const current = await fs.lstat(entry.originalPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (current && !current.isFile()) throw new StoreError('原位置不是普通文件，已停止恢复');
     let replacedTo: string | undefined;
-    try {
-      await fs.stat(entry.originalPath);
+    await publishCopy(entry.backupPath, entry.originalPath, current ? async () => {
       const trashed = await this.trash(entry.projectId, entry.originalPath, `restore-backup:${id}`);
       replacedTo = trashed.trashedPath;
-    } catch {
-      // 原位置没有文件,直接恢复。
-    }
-    await fs.copyFile(entry.backupPath, entry.originalPath);
+    } : undefined);
     return { restoredTo: entry.originalPath, replacedTo };
   }
 
   async trash(projectId: string, absPath: string, reason: string): Promise<TrashEntry> {
-    const id = newId('t');
-    const ts = this.now();
-    const destDir = path.join(this.trashDir, safeId(projectId));
-    await fs.mkdir(destDir, { recursive: true });
-    const dest = path.join(destDir, `${id}-${path.basename(absPath)}`);
-    await fs.rename(absPath, dest);
-    const entry: TrashEntry = { id, projectId, originalPath: absPath, trashedPath: dest, ts, reason };
-    const manifest = await this.readManifest<TrashEntry>(this.trashManifest);
-    manifest.push(entry);
-    await this.writeManifest(this.trashManifest, manifest);
-    return entry;
+    return this.updateManifest<TrashEntry, TrashEntry>(this.trashManifest, async (manifest) => {
+      const id = newId('t');
+      if (manifest.some((item) => item.id === id)) throw new StoreError('清单条目编号重复，请重试');
+      const ts = this.now();
+      const destDir = path.join(this.trashDir, safeId(projectId));
+      await fs.mkdir(destDir, { recursive: true });
+      const dest = path.join(destDir, `${id}-${randomUUID()}`);
+      await fs.rename(absPath, dest);
+      const entry: TrashEntry = { id, projectId, originalPath: absPath, trashedPath: dest, ts, reason };
+      manifest.push(entry);
+      return entry;
+    });
   }
 
   async listTrash(): Promise<TrashEntry[]> {
@@ -561,28 +626,69 @@ export class ProjectStore {
   }
 
   async restoreTrash(id: string): Promise<{ restoredTo: string }> {
-    const manifest = await this.readManifest<TrashEntry>(this.trashManifest);
-    const index = manifest.findIndex((e) => e.id === id);
-    if (index < 0) throw new StoreError(`回收站条目不存在:${id}`);
-    const entry = manifest[index]!;
-    try {
-      await fs.stat(entry.originalPath);
-      throw new StoreError(`原位置已有文件,先移开再恢复:${entry.originalPath}`);
-    } catch (error) {
-      if (error instanceof StoreError) throw error;
-    }
-    await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
-    await fs.rename(entry.trashedPath, entry.originalPath);
-    manifest.splice(index, 1);
-    await this.writeManifest(this.trashManifest, manifest);
-    return { restoredTo: entry.originalPath };
+    return this.updateManifest<TrashEntry, { restoredTo: string }>(this.trashManifest, async (manifest) => {
+      const index = manifest.findIndex((e) => e.id === id);
+      if (index < 0) throw new StoreError(`回收站条目不存在:${id}`);
+      const entry = manifest[index]!;
+      if (!entry.cleanupPending) {
+        if (!(await fs.lstat(entry.trashedPath)).isFile()) throw new StoreError('回收站条目不是普通文件，已停止恢复');
+        await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
+        try {
+          await publishCopy(entry.trashedPath, entry.originalPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new StoreError(`原位置已有文件,先移开再恢复:${entry.originalPath}`);
+          }
+          throw error;
+        }
+        // 删除前先持久化进度。即使清理后最终清单写回失败，重启也只重试清理。
+        entry.cleanupPending = true;
+        try {
+          await writeJsonAtomic(this.trashManifest, manifest);
+        } catch (error) {
+          throw new StoreError(`已恢复，但清理进度未保存。保留回收站副本，请先核对原文件。${String(error)}`);
+        }
+      } else {
+        const target = await fs.lstat(entry.originalPath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return undefined;
+        });
+        if (!target?.isFile()) {
+          // 原位置被再次移走时，不要把最后一份文件当成残留副本删除。
+          delete entry.cleanupPending;
+          await writeJsonAtomic(this.trashManifest, manifest);
+          throw new StoreError('原文件已不在原位置，保留回收站副本，请核对后重新恢复。');
+        }
+      }
+      try {
+        await fs.unlink(entry.trashedPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new StoreError('文件已恢复，回收站副本清理失败。请检查权限后重试清理。');
+        }
+      }
+      manifest.splice(index, 1);
+      return { restoredTo: entry.originalPath };
+    });
   }
 
   /** 永久清空回收站;返回清掉的条目数。 */
   async purgeTrash(): Promise<number> {
-    const manifest = await this.readManifest<TrashEntry>(this.trashManifest);
-    for (const entry of manifest) await fs.rm(entry.trashedPath, { force: true }).catch(() => {});
-    await this.writeManifest(this.trashManifest, []);
-    return manifest.length;
+    const { removed, failed } = await this.updateManifest<TrashEntry, { removed: number; failed: number }>(this.trashManifest, async (manifest) => {
+      const count = manifest.length;
+      let kept = 0;
+      for (const entry of manifest) {
+        try {
+          await fs.rm(entry.trashedPath, { force: true });
+        } catch {
+          manifest[kept++] = entry;
+        }
+      }
+      manifest.length = kept;
+      return { removed: count - kept, failed: kept };
+    });
+    // 先写回未删除的条目，再报告部分失败，避免找不到仍在磁盘上的文件。
+    if (failed) throw new StoreError(`已清除 ${removed} 项，另有 ${failed} 项未删除，仍保留在回收站`);
+    return removed;
   }
 }

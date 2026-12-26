@@ -4,12 +4,13 @@
  * 这里不追求像素级正确,只保证渲染路径不抛错、按预期调用数据面方法、
  * 且面板只通过 ctx 原语操作 DOM(假 DOM 只有这些原语需要的成员)。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import bundle from '../webui/client.js';
 
 type AnyEl = any;
 
 class FakeEl {
+  isConnected = true;
   tag: string;
   children: FakeEl[] = [];
   textContent = '';
@@ -32,7 +33,11 @@ class FakeEl {
   replaceChildren(...nodes: AnyEl[]): void {
     this.children = nodes.map((n) => (n instanceof FakeEl ? n : new FakeEl('#text')));
   }
-  addEventListener(): void {}
+  click?: () => unknown;
+  addEventListener(event: string, listener: () => unknown): void {
+    if (event === 'click') this.click = listener;
+  }
+  prepend(node: FakeEl): void { this.children.unshift(node); }
   get lastChild(): FakeEl | undefined {
     return this.children[this.children.length - 1];
   }
@@ -267,6 +272,53 @@ describe('面板渲染冒烟', () => {
     expect(f.calls.some((c) => c.method === 'list')).toBe(true);
   });
 
+  it.each([
+    ['approved', '终稿'],
+    ['draft', '并行提案'],
+    ['review', '并行提案'],
+  ])('project:修订链保留并行提案的优先级 (%s)', async (status, expected) => {
+    const proposal = project.proposals[0];
+    const proposals = [
+      { ...proposal, status: 'rejected' },
+      { ...proposal, id: 'other', title: '并行提案', status },
+      { ...proposal, id: 'rev', revisionOf: proposal.id, title: '修订稿', status: 'rejected' },
+      { ...proposal, id: 'final', revisionOf: 'rev', title: '终稿', status: 'approved' },
+    ];
+    const f = fakeCtx({ list: [summary], get: { ...project, proposals } });
+    bundle.panels.project.mount(f.ctx);
+    await flush();
+    const titles = (el: FakeEl): string[] => el.className === 'ph-decision__title'
+      ? [el.textContent] : el.children.flatMap(titles);
+    expect(titles(f.root)).toEqual([expected]);
+  });
+
+  it('delegate:空列表接收首个请求，空闲时不重复渲染，离开后停止刷新', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    try {
+      const pending: unknown[] = [];
+      const f = fakeCtx({ state: () => ({ pending: [...pending], runs: [] }) });
+      f.ctx.signal = controller.signal;
+      bundle.panels.delegate.mount(f.ctx);
+      await vi.advanceTimersByTimeAsync(0);
+      const panel = f.root.children[0];
+      const first = panel.children[0];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(panel.children[0]).toBe(first);
+      pending.push({ id: 'h_new', harnessId: 'echo', status: 'pending-approval', prompt: '校对字幕', createdAt: NOW });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(panel.children.some((node) => node.className === 'ph-pending')).toBe(true);
+      const count = f.calls.length;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(f.calls).toHaveLength(count + 1);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(f.calls).toHaveLength(count + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('delegate:渲染待审批、白名单与运行历史', async () => {
     const f = fakeCtx({
       state: {
@@ -277,10 +329,46 @@ describe('面板渲染冒烟', () => {
         runs: [{ id: 'h_1', harnessId: 'echo', channel: 'cli', status: 'succeeded', createdAt: NOW, requestedBy: 'ai', outputTail: 'ok' }],
       },
     });
+    f.root.isConnected = false;
     bundle.panels.delegate.mount(f.ctx);
     await flush();
     expect(f.calls.some((c) => c.method === 'state')).toBe(true);
     expect(f.root.children.length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['打开回收站', '清空回收站', 'purgeTrash'],
+    ['打开回收站', '恢复', 'restoreTrash'],
+    ['查看备份', '恢复', 'restoreBackup'],
+  ])('settings: %s → %s 失败也关闭旧列表并重新加载', async (open, action, method) => {
+    const item = { id: 'e1', originalPath: 'a.md', ts: NOW };
+    const f = fakeCtx({
+      state: { config, backups: [item], trash: [item] },
+      [method]: () => { throw new Error('partial'); },
+    });
+    const buttons = new Array<FakeEl>();
+    const make = f.ctx.ui.h;
+    f.ctx.ui.h = (tag: string) => {
+      const el = make(tag);
+      if (tag === 'button') buttons.push(el);
+      return el;
+    };
+    const dispose = vi.fn();
+    f.ctx.ui.drawer = () => ({ dispose });
+    f.ctx.ui.confirm = async () => true;
+    const press = async (label: string) => {
+      const b = buttons.find((el) => el.textContent === label);
+      expect(b?.click).toBeDefined();
+      await b!.click!();
+      await flush();
+    };
+    bundle.panels.settings.mount(f.ctx);
+    await flush();
+    await press(open);
+    await press(action);
+    expect(f.calls.some((c) => c.method === method)).toBe(true);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(f.calls.filter((c) => c.method === 'state')).toHaveLength(2);
   });
 
   it('settings:渲染目录、白名单、安全参数与数据区', async () => {

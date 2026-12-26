@@ -77,12 +77,13 @@ export class PreimageLog {
     return out;
   }
 
-  /** 写前调用：保存目标当前内容，登记一条 pending。目标不存在时返回 null（没有可撤销的前像）。 */
-  async begin(projectId: string, absPath: string, action: string): Promise<PreimageRecord | null> {
+  /** 有备份时复用同一份快照，不在备份后重新打开可能已被编辑或移走的目标。 */
+  async begin(projectId: string, absPath: string, action: string, backupPath?: string): Promise<PreimageRecord | null> {
     let buf: Buffer;
     try {
-      buf = await fs.readFile(absPath);
-    } catch {
+      buf = await fs.readFile(backupPath ?? absPath);
+    } catch (error) {
+      if (backupPath !== undefined) throw error;
       return null;
     }
     const blobSha = this.sha(buf);
@@ -144,7 +145,13 @@ export class PreimageLog {
     const blobPath = path.join(this.blobs, record.blobSha);
     const content = await fs.readFile(blobPath);
     const redo = await this.begin(record.projectId, record.targetPath, `undo:${id}`);
-    await writeFileAtomic(record.targetPath, content);
+    try {
+      await writeFileAtomic(record.targetPath, content);
+    } catch (error) {
+      // 失败时保留原撤销项。即使日志也不可写，仍向用户报告最初的写入错误。
+      if (redo) await this.mark(redo.id, 'aborted', 'undo failed').catch(() => {});
+      throw error;
+    }
     if (redo) await this.mark(redo.id, 'committed', 'undo 前的现场');
     await this.mark(id, 'undone', 'restored');
     return { restoredTo: record.targetPath, redoId: redo?.id };

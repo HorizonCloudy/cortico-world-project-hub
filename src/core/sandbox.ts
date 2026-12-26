@@ -10,7 +10,7 @@
  * - 超过字节上限、含 NUL 的二进制、非 UTF-8 文本一律拒绝;
  * - 写目标不许是符号链接,父目录 realpath 后必须仍在项目根内。
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, realpath as realpathCallback } from 'node:fs';
 import path from 'node:path';
 import { PROJECT_HUB_DEFAULTS } from './config.ts';
@@ -20,6 +20,14 @@ export class SandboxError extends Error {
     super(message);
     this.name = 'SandboxError';
   }
+}
+
+export class UnsupportedHardLinkError extends SandboxError {}
+export class DocumentConflictError extends Error {}
+class MissingPathError extends SandboxError {}
+
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | null)?.code;
 }
 
 /** 默认拒止表:凭据、版本库元数据、依赖目录。按路径段匹配,`*` 不跨段。 */
@@ -108,7 +116,7 @@ function nativeRealpath(p: string): Promise<string> {
 /**
  * 规范绝对路径。优先用原生 realpath:它把 8.3 短名(`ENV~1`)、大小写变体、备用数据流写法
  * 都归一成磁盘上的长名。原生解析不了时(部分网络盘、虚拟盘)退回 JS 实现——那是改造前的行为,
- * 不会更松。两者都失败就抛出,由调用方按「不存在」处理。
+ * 不会更松。两者都失败就抛出,由调用方区分路径缺失和其他错误。
  */
 export async function canonicalPath(p: string): Promise<string> {
   try {
@@ -237,8 +245,9 @@ export class Sandbox {
     let real: string;
     try {
       real = await canonicalPath(candidate);
-    } catch {
-      throw new SandboxError(`路径不存在:${rel}`);
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') throw new MissingPathError(`路径不存在:${rel}`);
+      throw new SandboxError(`无法确认路径:${rel}`);
     }
     if (!isPathInside(root, real)) throw new SandboxError('路径经符号链接解析后逃出项目根,已拒绝');
     // 第二道拒止检查针对规范路径:调用方给的写法(`ENV~1`、`.ENV`、拒止目录的短名)解析后才是磁盘上的真名,
@@ -333,12 +342,16 @@ export class Sandbox {
     return { text: truncated ? text.slice(0, maxChars) : text, bytes: buf.length, sha256: sha256(buf), truncated };
   }
 
-  /** 原子写 UTF-8 文本(临时文件 + rename)。覆盖前由调用方负责备份。 */
+  /**
+   * 写 UTF-8 文本。覆盖前由调用方负责备份。新建要求文件系统能独占发布完整文件。
+   * expectedSha256 只检测截至最后一次读取时的冲突。校验和 rename 是两次操作，
+   * 两者之间外部程序的保存仍可能被覆盖，之前的备份也不包含这次保存。
+   */
   async writeText(
     projectRoot: string,
     rel: string,
     content: string,
-    opts: { overwrite: boolean; createParents?: boolean },
+    opts: { overwrite: boolean; createParents?: boolean; expectedSha256?: string },
   ): Promise<WriteResult> {
     const data = Buffer.from(content, 'utf8');
     if (data.length > this.maxFileBytes) {
@@ -349,13 +362,20 @@ export class Sandbox {
     try {
       await fs.stat(resolved.absolute);
       existed = true;
-    } catch {
-      // 新文件。
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error;
     }
-    if (existed && !opts.overwrite) throw new SandboxError('文件已存在,当前配置不允许覆盖');
-    const tmp = `${resolved.absolute}.tmp-${process.pid}-${Date.now().toString(36)}`;
-    await fs.writeFile(tmp, data);
+    if (existed && !opts.overwrite) throw new DocumentConflictError('文件已存在,当前配置不允许覆盖');
+    const tmp = path.join(path.dirname(resolved.absolute), `.project-hub-${randomUUID()}.tmp`);
+    // 先独占创建，只有成功拿到句柄才负责清理，不能删除碰巧同名的文件。
+    const handle = await fs.open(tmp, 'wx');
+    let moved = false;
     try {
+      try {
+        await handle.writeFile(data);
+      } finally {
+        await handle.close();
+      }
       // TOCTOU 复检:realpath 检查之后、rename 之前,父目录或目标可能被换成链接。
       const realParent = await canonicalPath(path.dirname(resolved.absolute));
       if (!isPathInside(resolved.root, realParent)) {
@@ -365,13 +385,41 @@ export class Sandbox {
         const lst = await fs.lstat(resolved.absolute);
         if (lst.isSymbolicLink()) throw new SandboxError('写入前复检失败:目标变成了符号链接,已中止');
       } catch (error) {
-        if (error instanceof SandboxError) throw error;
-        // ENOENT:目标仍是新文件。
+        if (errorCode(error) !== 'ENOENT') throw error;
       }
-      await fs.rename(tmp, resolved.absolute);
-    } catch (error) {
-      await fs.rm(tmp, { force: true }).catch(() => {});
-      throw error;
+      // 备份和临时文件写入期间也可能有外部保存，替换前再核对一次。
+      if (opts.expectedSha256) {
+        let current;
+        try {
+          current = await this.readText(projectRoot, rel, { maxChars: 0 });
+        } catch (error) {
+          if (error instanceof MissingPathError || errorCode(error) === 'ENOENT') {
+            throw new DocumentConflictError('文档已被移除，请重新读取后再写。');
+          }
+          throw error;
+        }
+        if (current.sha256 !== opts.expectedSha256) {
+          throw new DocumentConflictError('文档已被外部修改，请重新读取后再写。');
+        }
+      }
+      if (opts.overwrite) {
+        await fs.rename(tmp, resolved.absolute);
+        moved = true;
+      } else {
+        // 直接向目标写入即使使用 wx，也会让读者看到半份文件。
+        try {
+          await fs.link(tmp, resolved.absolute);
+        } catch (error) {
+          const code = errorCode(error);
+          if (code === 'EEXIST') throw new DocumentConflictError('文件已存在,当前配置不允许覆盖');
+          if (code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS') {
+            throw new UnsupportedHardLinkError('当前文件系统不支持硬链接，无法安全新建完整文档。请改用支持硬链接的目录。');
+          }
+          throw error;
+        }
+      }
+    } finally {
+      if (!moved) await fs.rm(tmp, { force: true }).catch(() => {});
     }
     return { existed, bytes: data.length, sha256: sha256(data) };
   }
