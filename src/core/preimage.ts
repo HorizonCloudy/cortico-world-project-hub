@@ -145,7 +145,13 @@ export class PreimageLog {
     const blobPath = path.join(this.blobs, record.blobSha);
     const content = await fs.readFile(blobPath);
     const redo = await this.begin(record.projectId, record.targetPath, `undo:${id}`);
-    await writeFileAtomic(record.targetPath, content);
+    try {
+      await writeFileAtomic(record.targetPath, content);
+    } catch (error) {
+      // 失败时保留原撤销项。即使日志也不可写，仍向用户报告最初的写入错误。
+      if (redo) await this.mark(redo.id, 'aborted', 'undo failed').catch(() => {});
+      throw error;
+    }
     if (redo) await this.mark(redo.id, 'committed', 'undo 前的现场');
     await this.mark(id, 'undone', 'restored');
     return { restoredTo: record.targetPath, redoId: redo?.id };
