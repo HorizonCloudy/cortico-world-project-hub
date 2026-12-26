@@ -22,6 +22,7 @@ export class SandboxError extends Error {
   }
 }
 
+export class UnsupportedHardLinkError extends SandboxError {}
 export class DocumentConflictError extends Error {}
 class MissingPathError extends SandboxError {}
 
@@ -412,7 +413,7 @@ export class Sandbox {
           const code = errorCode(error);
           if (code === 'EEXIST') throw new DocumentConflictError('文件已存在,当前配置不允许覆盖');
           if (code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS') {
-            throw new SandboxError('当前文件系统不支持硬链接，无法安全新建完整文档。请改用支持硬链接的目录。');
+            throw new UnsupportedHardLinkError('当前文件系统不支持硬链接，无法安全新建完整文档。请改用支持硬链接的目录。');
           }
           throw error;
         }

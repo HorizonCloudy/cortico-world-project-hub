@@ -1056,6 +1056,7 @@ function mountOverview(ctx) {
   let activity = [];
   let filter = 'active';
   let emptyMode = 'create';
+  let creationNotice = '';
   let modal = null;
   let loading = false;
 
@@ -1122,6 +1123,19 @@ function mountOverview(ctx) {
     } finally {
       loading = false;
     }
+  }
+
+  function reportCreation(project) {
+    creationNotice = '';
+    if (!project.scaffoldWarning) {
+      toast(ctx, t.created, 'plain');
+      return;
+    }
+    creationNotice = project.scaffoldWarning === 'unsupported-links'
+      ? L(`「${project.name}」已创建，但初始文档未全部生成。当前目录不支持硬链接。请先确认存储位置支持硬链接，再让 AI 补齐缺少的文档。`,
+          `Created “${project.name}” with incomplete starter documents. This folder does not support hard links. Once hard links are available, ask the AI to add the missing documents.`)
+      : L(`「${project.name}」已创建，请检查初始文档是否齐全。如果有缺失，请检查目录和写入权限，再让 AI 补齐。`,
+          `Created “${project.name}”. Check the starter documents. If any are missing, check the folder and write permissions, then ask the AI to add them.`);
   }
 
   function topbar() {
@@ -1279,7 +1293,7 @@ function mountOverview(ctx) {
         if (!n) { toast(ctx, t.projectNamePh, 'plain'); return; }
         const created = await call(ctx, t, 'create', [{ name: n, summary: summary.value, parentDir: parent.value, folder: folder.value }]);
         if (!created) return;
-        toast(ctx, t.created, 'plain');
+        reportCreation(created);
         m.close();
         if (onDone) onDone(created);
       };
@@ -1669,7 +1683,7 @@ function mountOverview(ctx) {
         if (!n) { toast(ctx, t.projectNamePh, 'plain'); return; }
         const res = await call(ctx, t, 'create', [{ name: n, summary: summary.value, parentDir: parent.value, folder: folder.value }]);
         if (!res) return;
-        toast(ctx, t.created, 'plain');
+        reportCreation(res);
         await load(false);
       };
       name.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Enter') void submit(); });
@@ -1729,6 +1743,16 @@ function mountOverview(ctx) {
   function render() {
     if (!state) return;
     const nodes = [topbar()];
+    if (creationNotice) {
+      const notice = h(ui, 'div', 'ph-modebanner ph-banner--warn');
+      notice.setAttribute('role', 'status');
+      notice.append(
+        icon(ui, 'info', 'ph-modebanner__icon'),
+        h(ui, 'span', 'ph-modebanner__text', creationNotice),
+        button(ctx, t.close, 'ph-btn ph-btn--ghost ph-btn--sm', () => { creationNotice = ''; notice.remove(); }),
+      );
+      nodes.push(notice);
+    }
     if (!state.managedDirs || !state.managedDirs.length) nodes.push(onboarding());
     else if (!state.projects || !state.projects.length) nodes.push(emptyState());
     else {

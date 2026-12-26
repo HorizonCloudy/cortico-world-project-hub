@@ -45,7 +45,7 @@ import {
   type StepStatus,
   type TodoStatus,
 } from './model.ts';
-import { DEFAULT_DENY_PATTERNS, DocumentConflictError, Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
+import { DEFAULT_DENY_PATTERNS, DocumentConflictError, Sandbox, SandboxError, UnsupportedHardLinkError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
 import {
   AUTO_BEGIN,
   AUTO_END,
@@ -527,7 +527,7 @@ export class ProjectHubService {
   }
 
   /** 在纳管目录下新建项目文件夹并登记(人类专属)。 */
-  async createProject(input: { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, actor: Actor): Promise<Project> {
+  async createProject(input: { name: unknown; summary?: unknown; parentDir: unknown; folder?: unknown; tags?: unknown }, actor: Actor): Promise<Project & { scaffoldWarning?: 'unsupported-links' | 'check-documents' }> {
     if (actor !== 'human') throw humanOnly('新建或加入项目只能由人类在面板操作');
     const parent = await this.sandbox().resolveProjectRoot(String(input.parentDir ?? ''));
     const folder = sanitizeFolder(String(input.folder ?? '') || String(input.name ?? ''));
@@ -543,8 +543,9 @@ export class ProjectHubService {
       try {
         await this.scaffoldProject(project.id, actor);
       } catch (error) {
-        // 项目已建成;脚手架失败不吞掉项目,但要在日志里看得见。
+        // 只在创建回执中提示。审计失败时文档可能已经写齐，不能断言缺失。
         this.log.warn(`脚手架写入失败:${error instanceof Error ? error.message : String(error)}`);
+        return { ...project, scaffoldWarning: error instanceof UnsupportedHardLinkError ? 'unsupported-links' : 'check-documents' };
       }
     }
     return project;
