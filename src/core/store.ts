@@ -586,14 +586,18 @@ export class ProjectStore {
       const index = manifest.findIndex((e) => e.id === id);
       if (index < 0) throw new StoreError(`回收站条目不存在:${id}`);
       const entry = manifest[index]!;
-      try {
-        await fs.lstat(entry.originalPath);
-        throw new StoreError(`原位置已有文件,先移开再恢复:${entry.originalPath}`);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
+      if (!(await fs.lstat(entry.trashedPath)).isFile()) throw new StoreError('回收站条目不是普通文件，已停止恢复');
       await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
-      await fs.rename(entry.trashedPath, entry.originalPath);
+      // 与备份恢复一致，由复制操作独占创建，不能在检查目标后再用 rename 覆盖它。
+      try {
+        await fs.copyFile(entry.trashedPath, entry.originalPath, constants.COPYFILE_EXCL);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new StoreError(`原位置已有文件,先移开再恢复:${entry.originalPath}`);
+        }
+        throw error;
+      }
+      await fs.unlink(entry.trashedPath);
       manifest.splice(index, 1);
       return { restoredTo: entry.originalPath };
     });

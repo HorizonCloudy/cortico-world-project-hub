@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,6 +136,25 @@ describe('ProjectStore', () => {
     expect(await store.listTrash()).toEqual([added]);
     expect(await readFile(a, 'utf8')).toBe(a);
     expect(await readFile(added.trashedPath, 'utf8')).toBe(c);
+  });
+
+  it('回收站恢复时有其他程序抢先保存，保留两份内容和原清单', async () => {
+    const file = join(dataDir, 'conflict.md');
+    await writeFile(file, 'trashed');
+    const entry = await store.trash('p_1', file, 'test');
+    // 在创建父目录与最终恢复之间，外部编辑器抢先保存同名文件。
+    const makeDir = vi.spyOn(fs, 'mkdir').mockImplementationOnce(async () => {
+      await writeFile(file, 'external', { flag: 'wx' });
+      return undefined;
+    });
+    try {
+      await expect(store.restoreTrash(entry.id)).rejects.toThrow('原位置已有文件');
+    } finally {
+      makeDir.mockRestore();
+    }
+    expect(await readFile(file, 'utf8')).toBe('external');
+    expect(await readFile(entry.trashedPath, 'utf8')).toBe('trashed');
+    expect(await store.listTrash()).toEqual([entry]);
   });
 
   it('清空中途失败时保留未删除的条目，后续仍能移入和恢复', async () => {
