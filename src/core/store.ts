@@ -47,6 +47,8 @@ export interface TrashEntry {
   trashedPath: string;
   ts: string;
   reason: string;
+  /** 已恢复到原位置，后续只需清理回收站副本。 */
+  cleanupPending?: true;
 }
 
 export interface BackupEntry {
@@ -85,6 +87,30 @@ function shortHash(text: string): string {
 /** 审计链摘要:上一行摘要 + 本行正文。 */
 function auditHash(prev: string, event: unknown): string {
   return createHash('sha256').update(`${prev}:${JSON.stringify(event)}`).digest('hex').slice(0, 16);
+}
+
+// 先在目标卷上准备独立副本，避免读到半份文件或与回收站内容共享修改。
+// 链接成功才发布；硬链接不可用时不能退回到直接写目标。
+async function publishCopy(source: string, target: string, beforePublish?: () => Promise<void>): Promise<void> {
+  const dir = await fs.mkdtemp(path.join(path.dirname(target), '.project-hub-'));
+  const temp = path.join(dir, 'copy');
+  try {
+    await fs.copyFile(source, temp, constants.COPYFILE_EXCL);
+    if (beforePublish) {
+      // 先确认该卷支持硬链接，避免移动当前文档后才发现无法恢复。
+      await fs.link(temp, path.join(dir, 'probe'));
+      await beforePublish();
+    }
+    await fs.link(temp, target);
+  } catch (error) {
+    if (['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw new StoreError('无法安全恢复完整文件，请检查目标目录是否支持硬链接。');
+    }
+    throw error;
+  } finally {
+    // 清理仅限本次独占创建的暂存目录。发布后的清理错误不能触发再次覆盖。
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export class ProjectStore {
@@ -493,6 +519,23 @@ export class ProjectStore {
     }
   }
 
+  private validEntry(item: unknown, file: string): boolean {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const e = item as Record<string, unknown>;
+    if (typeof e.id !== 'string' || !ID.test(e.id) || typeof e.projectId !== 'string' || !ID.test(e.projectId)) return false;
+    if (typeof e.ts !== 'string' || !Number.isFinite(Date.parse(e.ts))) return false;
+    const absolute = (v: unknown): v is string => typeof v === 'string' && !v.includes('\0') && path.isAbsolute(v);
+    if (!absolute(e.originalPath)) return false;
+    const trash = file === this.trashManifest;
+    if (trash && (typeof e.reason !== 'string' || (e.cleanupPending !== undefined && e.cleanupPending !== true))) return false;
+    const stored = trash ? e.trashedPath : e.backupPath;
+    if (!absolute(stored) || path.normalize(stored) !== stored || stored === e.originalPath) return false;
+    // 旧版可以直接存放在清单旁边，新版按项目分目录。
+    const root = path.dirname(file);
+    return path.basename(stored).startsWith(e.id + '-') &&
+      (path.dirname(stored) === root || path.dirname(stored) === path.join(root, e.projectId));
+  }
+
   private async readManifest<T>(file: string): Promise<T[]> {
     let raw: string;
     try {
@@ -502,7 +545,8 @@ export class ProjectStore {
       throw error;
     }
     const data: unknown = JSON.parse(raw);
-    if (!Array.isArray(data) || data.some((x) => !x || typeof x !== 'object' || Array.isArray(x))) {
+    if (!Array.isArray(data) || !data.every((x) => this.validEntry(x, file)) ||
+        new Set(data.map((x) => x.id)).size !== data.length) {
       throw new StoreError('清单格式错误，已停止操作');
     }
     return data;
@@ -524,6 +568,7 @@ export class ProjectStore {
       const st = await fs.stat(absPath);
       if (!st.isFile()) throw new StoreError('只能备份普通文件');
       const id = newId('b');
+      if (manifest.some((item) => item.id === id)) throw new StoreError('清单条目编号重复，请重试');
       const ts = this.now();
       const destDir = path.join(this.backupsDir, safeId(projectId));
       await fs.mkdir(destDir, { recursive: true });
@@ -552,20 +597,19 @@ export class ProjectStore {
       if (error.code !== 'ENOENT') throw error;
       return undefined;
     });
+    if (current && !current.isFile()) throw new StoreError('原位置不是普通文件，已停止恢复');
     let replacedTo: string | undefined;
-    if (current) {
-      if (!current.isFile()) throw new StoreError('原位置不是普通文件，已停止恢复');
+    await publishCopy(entry.backupPath, entry.originalPath, current ? async () => {
       const trashed = await this.trash(entry.projectId, entry.originalPath, `restore-backup:${id}`);
       replacedTo = trashed.trashedPath;
-    }
-    // 移入回收站后，其他程序可能抢先保存了新文件。
-    await fs.copyFile(entry.backupPath, entry.originalPath, constants.COPYFILE_EXCL);
+    } : undefined);
     return { restoredTo: entry.originalPath, replacedTo };
   }
 
   async trash(projectId: string, absPath: string, reason: string): Promise<TrashEntry> {
     return this.updateManifest<TrashEntry, TrashEntry>(this.trashManifest, async (manifest) => {
       const id = newId('t');
+      if (manifest.some((item) => item.id === id)) throw new StoreError('清单条目编号重复，请重试');
       const ts = this.now();
       const destDir = path.join(this.trashDir, safeId(projectId));
       await fs.mkdir(destDir, { recursive: true });
@@ -586,18 +630,43 @@ export class ProjectStore {
       const index = manifest.findIndex((e) => e.id === id);
       if (index < 0) throw new StoreError(`回收站条目不存在:${id}`);
       const entry = manifest[index]!;
-      if (!(await fs.lstat(entry.trashedPath)).isFile()) throw new StoreError('回收站条目不是普通文件，已停止恢复');
-      await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
-      // 与备份恢复一致，由复制操作独占创建，不能在检查目标后再用 rename 覆盖它。
-      try {
-        await fs.copyFile(entry.trashedPath, entry.originalPath, constants.COPYFILE_EXCL);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-          throw new StoreError(`原位置已有文件,先移开再恢复:${entry.originalPath}`);
+      if (!entry.cleanupPending) {
+        if (!(await fs.lstat(entry.trashedPath)).isFile()) throw new StoreError('回收站条目不是普通文件，已停止恢复');
+        await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
+        try {
+          await publishCopy(entry.trashedPath, entry.originalPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new StoreError(`原位置已有文件,先移开再恢复:${entry.originalPath}`);
+          }
+          throw error;
         }
-        throw error;
+        // 删除前先持久化进度。即使清理后最终清单写回失败，重启也只重试清理。
+        entry.cleanupPending = true;
+        try {
+          await writeJsonAtomic(this.trashManifest, manifest);
+        } catch (error) {
+          throw new StoreError(`已恢复，但清理进度未保存。保留回收站副本，请先核对原文件。${String(error)}`);
+        }
+      } else {
+        const target = await fs.lstat(entry.originalPath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return undefined;
+        });
+        if (!target?.isFile()) {
+          // 原位置被再次移走时，不要把最后一份文件当成残留副本删除。
+          delete entry.cleanupPending;
+          await writeJsonAtomic(this.trashManifest, manifest);
+          throw new StoreError('原文件已不在原位置，保留回收站副本，请核对后重新恢复。');
+        }
       }
-      await fs.unlink(entry.trashedPath);
+      try {
+        await fs.unlink(entry.trashedPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new StoreError('文件已恢复，回收站副本清理失败。请检查权限后重试清理。');
+        }
+      }
       manifest.splice(index, 1);
       return { restoredTo: entry.originalPath };
     });

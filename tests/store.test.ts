@@ -138,6 +138,96 @@ describe('ProjectStore', () => {
     expect(await readFile(added.trashedPath, 'utf8')).toBe(c);
   });
 
+  it.each(['trash', 'backup'])('%s 恢复复制未完成时，目标不可见', async (kind) => {
+    const target = join(dataDir, 'partial.md');
+    await writeFile(target, 'complete');
+    const entry = kind === 'trash' ? await store.trash('p1', target, 'test') : await store.backup('p1', target);
+    if (kind === 'backup') await rm(target);
+    const copy = vi.spyOn(fs, 'copyFile').mockImplementationOnce(async (_src, dest) => {
+      await writeFile(dest, 'part', { flag: 'wx' });
+      await expect(access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+      await writeFile(dest, 'complete');
+    });
+    try {
+      if (kind === 'trash') await store.restoreTrash(entry.id);
+      else await store.restoreBackup(entry.id);
+      expect(copy).toHaveBeenCalledOnce();
+      expect(await readFile(target, 'utf8')).toBe('complete');
+    } finally {
+      copy.mockRestore();
+    }
+  });
+
+  it('恢复已发布但源文件暂时不可删除，重启后只重试清理且不改动新编辑', async () => {
+    const target = join(dataDir, 'retry.md');
+    await writeFile(target, 'old');
+    const item = await store.trash('p1', target, 'test');
+    const unlink = fs.unlink;
+    const fault = vi.spyOn(fs, 'unlink').mockImplementation(async (file) => {
+      if (file === item.trashedPath) throw Object.assign(new Error('busy'), { code: 'EACCES' });
+      return unlink(file);
+    });
+    try {
+      await expect(store.restoreTrash(item.id)).rejects.toThrow(/已恢复.*清理/);
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await readFile(target, 'utf8')).toBe('old');
+    await writeFile(target, 'new edits');
+    expect(await readFile(item.trashedPath, 'utf8')).toBe('old');
+    const restarted = new ProjectStore({ dataDir });
+    expect(await restarted.listTrash()).toMatchObject([{ id: item.id, cleanupPending: true }]);
+    await restarted.restoreTrash(item.id);
+    expect(await readFile(target, 'utf8')).toBe('new edits');
+    expect(await restarted.listTrash()).toEqual([]);
+    await expect(access(item.trashedPath)).rejects.toThrow();
+  });
+
+  it('清单有缺字段、错类型或越界条目时不能部分清空', async () => {
+    const target = join(dataDir, 'valid.md');
+    await writeFile(target, 'keep');
+    const item = await store.trash('p1', target, 'test');
+    const manifest = join(store.trashDir, 'manifest.json');
+    const other = { ...item, id: 't_2', trashedPath: join(store.trashDir, 't_2-old.md') };
+    for (const invalid of [{}, { ...other, projectId: 7 }, { ...other, trashedPath: target },
+      { ...other, cleanupPending: 'yes' }, { ...other, ts: null }, item]) {
+      await writeFile(manifest, JSON.stringify([item, invalid]));
+      await expect(store.purgeTrash()).rejects.toThrow(/清单/);
+      expect(await readFile(item.trashedPath, 'utf8')).toBe('keep');
+    }
+  });
+
+  it('恢复卷不支持硬链接时不移走当前文件，也不删除回收站条目', async () => {
+    const target = join(dataDir, 'original.md');
+    await writeFile(target, 'old');
+    const backup = await store.backup('p1', target);
+    const trash = await store.trash('p1', target, 'test');
+    const fault = vi.spyOn(fs, 'link').mockRejectedValue(Object.assign(new Error('no links'), { code: 'ENOTSUP' }));
+    try {
+      await expect(store.restoreTrash(trash.id)).rejects.toThrow();
+      await expect(access(target)).rejects.toThrow();
+      await writeFile(target, 'current');
+      await expect(store.restoreBackup(backup.id)).rejects.toThrow();
+      expect(await readFile(target, 'utf8')).toBe('current');
+      expect(await store.listTrash()).toEqual([trash]);
+      expect(await fs.readdir(dataDir)).toEqual(expect.arrayContaining(['original.md', 'project-hub']));
+      expect((await fs.readdir(dataDir)).some((name) => name.startsWith('.project-hub-'))).toBe(false);
+    } finally {
+      fault.mockRestore();
+    }
+  });
+
+  it('清理重试前原位置已消失，保留唯一副本并允许再次恢复', async () => {
+    const target = join(dataDir, 'lost.md');
+    await writeFile(target, 'keep');
+    const entry = await store.trash('p1', target, 'test');
+    await writeFile(join(store.trashDir, 'manifest.json'), JSON.stringify([{ ...entry, cleanupPending: true }]));
+    await expect(store.restoreTrash(entry.id)).rejects.toThrow(/重新恢复/);
+    expect(await store.listTrash()).toEqual([entry]);
+    await store.restoreTrash(entry.id);
+    expect(await readFile(target, 'utf8')).toBe('keep');
+  });
+
   it('回收站恢复时有其他程序抢先保存，保留两份内容和原清单', async () => {
     const file = join(dataDir, 'conflict.md');
     await writeFile(file, 'trashed');

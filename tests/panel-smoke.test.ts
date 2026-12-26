@@ -33,7 +33,11 @@ class FakeEl {
   replaceChildren(...nodes: AnyEl[]): void {
     this.children = nodes.map((n) => (n instanceof FakeEl ? n : new FakeEl('#text')));
   }
-  addEventListener(): void {}
+  click?: () => unknown;
+  addEventListener(event: string, listener: () => unknown): void {
+    if (event === 'click') this.click = listener;
+  }
+  prepend(node: FakeEl): void { this.children.unshift(node); }
   get lastChild(): FakeEl | undefined {
     return this.children[this.children.length - 1];
   }
@@ -330,6 +334,41 @@ describe('面板渲染冒烟', () => {
     await flush();
     expect(f.calls.some((c) => c.method === 'state')).toBe(true);
     expect(f.root.children.length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['打开回收站', '清空回收站', 'purgeTrash'],
+    ['打开回收站', '恢复', 'restoreTrash'],
+    ['查看备份', '恢复', 'restoreBackup'],
+  ])('settings: %s → %s 失败也关闭旧列表并重新加载', async (open, action, method) => {
+    const item = { id: 'e1', originalPath: 'a.md', ts: NOW };
+    const f = fakeCtx({
+      state: { config, backups: [item], trash: [item] },
+      [method]: () => { throw new Error('partial'); },
+    });
+    const buttons = new Array<FakeEl>();
+    const make = f.ctx.ui.h;
+    f.ctx.ui.h = (tag: string) => {
+      const el = make(tag);
+      if (tag === 'button') buttons.push(el);
+      return el;
+    };
+    const dispose = vi.fn();
+    f.ctx.ui.drawer = () => ({ dispose });
+    f.ctx.ui.confirm = async () => true;
+    const press = async (label: string) => {
+      const b = buttons.find((el) => el.textContent === label);
+      expect(b?.click).toBeDefined();
+      await b!.click!();
+      await flush();
+    };
+    bundle.panels.settings.mount(f.ctx);
+    await flush();
+    await press(open);
+    await press(action);
+    expect(f.calls.some((c) => c.method === method)).toBe(true);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(f.calls.filter((c) => c.method === 'state')).toHaveLength(2);
   });
 
   it('settings:渲染目录、白名单、安全参数与数据区', async () => {

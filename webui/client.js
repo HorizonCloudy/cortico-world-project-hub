@@ -260,6 +260,7 @@ function makeText(zh) {
     trashModalTitle: pickOne('回收站', 'Trash'),
     activityModalTitle: pickOne('活动与审计', 'Activity & audit'),
     restore: pickOne('恢复', 'Restore'),
+    retryCleanup: pickOne('已恢复，重试清理', 'Restored · retry cleanup'),
     purge: pickOne('清空回收站', 'Empty trash'),
     purgeConfirm: pickOne('这会永久删除回收站里的全部文件，不可撤销。', 'This permanently deletes every file in the trash. It cannot be undone.'),
     confirmRestore: pickOne('恢复会覆盖当前位置的同名文件（旧文件先进回收站）。继续？', 'Restoring overwrites the current file (the old one goes to the trash first). Continue?'),
@@ -2348,9 +2349,8 @@ function mountProject(ctx) {
           const ok = await confirmAction(ctx, { title: t.restore, body: t.confirmRestore, danger: true });
           if (!ok) return;
           const res = await call(ctx, t, 'restoreBackup', [b.id]);
-          if (res === undefined) return;
-          toast(ctx, t.restore, 'plain');
-          closeModal();
+          if (res !== undefined) toast(ctx, t.restore, 'plain');
+          m.close();
           await loadProject();
         };
         row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
@@ -2364,12 +2364,11 @@ function mountProject(ctx) {
         txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', item.originalPath), h(ui, 'div', 'ph-listrow__meta', fmtClock(ctx, item.ts)));
         const restore = async () => {
           const res = await call(ctx, t, 'restoreTrash', [item.id]);
-          if (res === undefined) return;
-          toast(ctx, t.restore, 'plain');
-          closeModal();
+          if (res !== undefined) toast(ctx, t.restore, 'plain');
+          m.close();
           await loadProject();
         };
-        row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
+        row.append(txt, button(ctx, item.cleanupPending ? t.retryCleanup : t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
         holder.append(row);
       }
     }
@@ -2379,9 +2378,8 @@ function mountProject(ctx) {
         const ok = await confirmAction(ctx, { title: t.purge, body: t.purgeConfirm, danger: true });
         if (!ok) return;
         const res = await call(ctx, t, 'purgeTrash');
-        if (res === undefined) return;
-        toast(ctx, t.removed, 'plain');
-        closeModal();
+        if (res !== undefined) toast(ctx, t.removed, 'plain');
+        m.close();
         await loadProject();
       };
       foot.push(button(ctx, t.purge, 'ph-btn ph-btn--danger', purge));
@@ -3125,7 +3123,7 @@ function mountSettings(ctx) {
     return next;
   }
 
-  async function load() {
+  async function load(keepDraft = false) {
     const next = await call(ctx, t, 'state');
     if (!next) return;
     state = {
@@ -3136,7 +3134,7 @@ function mountSettings(ctx) {
       backups: Array.isArray(next.backups) ? next.backups : [],
       trash: Array.isArray(next.trash) ? next.trash : [],
     };
-    draft = buildDraft(state.config);
+    if (!keepDraft) draft = buildDraft(state.config);
     const events = await quiet(ctx, 'audit', [100], []);
     auditEvents = Array.isArray(events) ? events : [];
     render();
@@ -3282,10 +3280,9 @@ function mountSettings(ctx) {
         const ok = await confirmAction(ctx, { title: t.restore, body: t.confirmRestore, danger: true });
         if (!ok) return;
         const res = await call(ctx, t, 'restoreBackup', [b.id]);
-        if (res === undefined) return;
-        toast(ctx, t.restore, 'plain');
-        closeModal();
-        await load();
+        if (res !== undefined) toast(ctx, t.restore, 'plain');
+        m.close();
+        await load(true);
       };
       row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
       list.append(row);
@@ -3304,12 +3301,11 @@ function mountSettings(ctx) {
       txt.append(h(ui, 'div', 'ph-listrow__title ph-mono', item.originalPath), h(ui, 'div', 'ph-listrow__meta', `${fmtClock(ctx, item.ts)}${item.reason ? ` · ${item.reason}` : ''}`));
       const restore = async () => {
         const res = await call(ctx, t, 'restoreTrash', [item.id]);
-        if (res === undefined) return;
-        toast(ctx, t.restore, 'plain');
-        closeModal();
-        await load();
+        if (res !== undefined) toast(ctx, t.restore, 'plain');
+        m.close();
+        await load(true);
       };
-      row.append(txt, button(ctx, t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
+      row.append(txt, button(ctx, item.cleanupPending ? t.retryCleanup : t.restore, 'ph-btn ph-btn--outline ph-btn--sm', restore));
       list.append(row);
     }
     m.body.append(list);
@@ -3317,10 +3313,9 @@ function mountSettings(ctx) {
       const ok = await confirmAction(ctx, { title: t.purge, body: t.purgeConfirm, danger: true });
       if (!ok) return;
       const res = await call(ctx, t, 'purgeTrash');
-      if (res === undefined) return;
-      toast(ctx, t.removed, 'plain');
-      closeModal();
-      await load();
+      if (res !== undefined) toast(ctx, t.removed, 'plain');
+      m.close();
+      await load(true);
     };
     m.foot.append(modalActions(ui, button(ctx, t.purge, 'ph-btn ph-btn--danger', purge), button(ctx, t.close, 'ph-btn ph-btn--ghost', () => m.close())));
   }
