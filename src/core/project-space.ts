@@ -248,13 +248,18 @@ export class ProjectSpace {
     const sandbox = this.deps.sandbox();
     const resolved = await sandbox.resolveForWrite(at.root, at.rel, { createParents: true });
     await this.assertNotInternal(resolved.absolute);
-    let current = initial;
+    let current: { text: string; sha256: string } | undefined;
     try {
-      current = (await sandbox.readText(at.root, at.rel, { maxChars: 10_000_000 })).text;
+      current = await sandbox.readText(at.root, at.rel, { maxChars: 10_000_000 });
     } catch (error) {
       if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
     }
-    const result = await sandbox.writeText(at.root, at.rel, next(current), { overwrite: true, createParents: true });
+    // 初次追加也要独占新建。已有文件只允许写回读取时的版本。
+    const result = await sandbox.writeText(at.root, at.rel, next(current?.text ?? initial), {
+      overwrite: !!current,
+      createParents: true,
+      expectedSha256: current?.sha256,
+    });
     return { path: file, bytes: result.bytes };
   }
 

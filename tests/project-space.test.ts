@@ -107,6 +107,29 @@ describe('ProjectSpace', () => {
     expect(await readFile(join(root, 'b.md'), 'utf8')).toBe('x');
   });
 
+  it.each([false, true])('追加过程中不覆盖外部保存（已有文档 %s）', async (existing) => {
+    const target = join(root, 'notes.md');
+    if (existing) await writeFile(target, 'old');
+    // 读完到写回之间有其他程序保存，首次追加和后续追加都要保留该版本。
+    const sandbox = new Sandbox({ roots: [root] });
+    const instance = new ProjectSpace({
+      sandbox: () => sandbox,
+      store,
+      preimages: new PreimageLog({ dataDir: join(base, 'data') }),
+      configFile: () => join(base, 'config.json'),
+      rateLimit: () => {},
+    });
+    const write = sandbox.writeText.bind(sandbox);
+    vi.spyOn(sandbox, 'writeText').mockImplementationOnce(async (...args) => {
+      await writeFile(target, 'editor');
+      return write(...args);
+    });
+    await expect(instance.append(project(), 'notes.md', '', (s) => s + 'A')).rejects.toThrow(/已存在|外部修改/);
+    expect(await readFile(target, 'utf8')).toBe('editor');
+    await instance.append(project(), 'notes.md', '', (s) => s + 'B');
+    expect(await readFile(target, 'utf8')).toBe('editorB');
+  });
+
   it('append 在初始文本上追加', async () => {
     await space.append(project(), 'THINKING.md', '# T\n', (current) => `${current}entry\n`);
     expect(await readFile(join(root, 'THINKING.md'), 'utf8')).toBe('# T\nentry\n');
