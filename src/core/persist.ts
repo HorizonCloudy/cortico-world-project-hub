@@ -1,8 +1,8 @@
 /**
  * 崩溃安全的持久化原语:同目录临时文件 + rename。
  *
- * 全仓的原子写只有这一个实现:同一个语义(写一半崩溃不留半文件)、同一套失败清理。
- * 领域存储只保留自己的 schema 与业务规则。
+ * 领域数据(项目 JSON、清单等)的原子写统一走这里:同一个语义(写一半崩溃不留半文件)、同一套失败清理。
+ * 项目空间文档写入与备份/回收站暂存另有目录级策略(见 sandbox.ts 的 writeText、store.ts 的 publishCopy)。
  */
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
