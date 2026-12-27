@@ -190,6 +190,24 @@ const flush = async (): Promise<void> => {
   for (let i = 0; i < 5; i += 1) await new Promise((r) => setTimeout(r, 0));
 };
 
+const textOf = (el: FakeEl): string => el.textContent + el.children.map(textOf).join('');
+const byClass = (el: FakeEl, cls: string): FakeEl | undefined => {
+  if (String(el.className).split(/\s+/).includes(cls)) return el;
+  for (const child of el.children) {
+    const hit = byClass(child, cls);
+    if (hit) return hit;
+  }
+  return undefined;
+};
+const buttonsOf = (el: FakeEl): FakeEl[] => [
+  ...(el.tag === 'button' ? [el] : []),
+  ...el.children.flatMap(buttonsOf),
+];
+const inputValues = (el: FakeEl): string[] => [
+  ...(el.tag === 'input' ? [el.value] : []),
+  ...el.children.flatMap(inputValues),
+];
+
 const NOW = '2026-01-01T00:00:00.000Z';
 
 const project = {
@@ -292,6 +310,46 @@ describe('面板渲染冒烟', () => {
     expect(titles(f.root)).toEqual([expected]);
   });
 
+  it('project:多份直接修订沿最后追加的分支，旧稿与修订稿可双向打开', async () => {
+    const proposal = project.proposals[0];
+    const proposals = [
+      { ...proposal, id: 'r_orig', title: '原稿', status: 'rejected' },
+      { ...proposal, id: 'r_a', revisionOf: 'r_orig', title: '修订甲', status: 'rejected' },
+      { ...proposal, id: 'r_b', revisionOf: 'r_orig', title: '修订乙', status: 'rejected' },
+    ];
+    const f = fakeCtx({ list: [summary], get: { ...project, proposals } });
+    const drawers = new Array<FakeEl>();
+    f.ctx.ui.drawer = (_title: string, wrapper: FakeEl) => { drawers.push(wrapper); return { dispose() {} }; };
+    bundle.panels.project.mount(f.ctx);
+    await flush();
+    const decision = byClass(f.root, 'ph-decision')!;
+    expect(byClass(decision, 'ph-decision__title')?.textContent).toBe('修订乙');
+
+    const open = buttonsOf(decision).find((b) => textOf(b) === '打开');
+    expect(open?.click).toBeDefined();
+    await open!.click!();
+    const latest = drawers[drawers.length - 1]!;
+    expect(textOf(latest)).toContain('修订自提案:r_orig');
+    expect(textOf(latest)).not.toContain('已有修订稿');
+
+    const toOrigin = buttonsOf(latest).find((b) => textOf(b) === '查看旧稿');
+    expect(toOrigin?.click).toBeDefined();
+    await toOrigin!.click!();
+    const origin = drawers[drawers.length - 1]!;
+    expect(origin).not.toBe(latest);
+    expect(inputValues(origin)).toContain('原稿');
+    expect(textOf(origin)).toContain('已有修订稿:r_a');
+    expect(textOf(origin)).toContain('已有修订稿:r_b');
+
+    const toRevisions = buttonsOf(origin).filter((b) => textOf(b) === '查看修订稿');
+    expect(toRevisions).toHaveLength(2);
+    await toRevisions[0]!.click!();
+    const revA = drawers[drawers.length - 1]!;
+    expect(revA).not.toBe(origin);
+    expect(inputValues(revA)).toContain('修订甲');
+    expect(textOf(revA)).toContain('修订自提案:r_orig');
+  });
+
   it('delegate:空列表接收首个请求，空闲时不重复渲染，离开后停止刷新', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();
@@ -314,6 +372,46 @@ describe('面板渲染冒烟', () => {
       controller.abort();
       await vi.advanceTimersByTimeAsync(10000);
       expect(f.calls).toHaveLength(count + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('delegate:首次状态加载失败后按空闲间隔重试，恢复后渲染', async () => {
+    vi.useFakeTimers();
+    try {
+      let fail = true;
+      const f = fakeCtx({
+        state: () => {
+          if (fail) throw new Error('offline');
+          return { pending: [], runs: [] };
+        },
+      });
+      bundle.panels.delegate.mount(f.ctx);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.calls).toHaveLength(1);
+      expect(f.root.children).toHaveLength(2);
+      fail = false;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(f.calls).toHaveLength(2);
+      const panel = byClass(f.root, 'ph-panel');
+      expect(panel?.children.length).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('delegate:面板离开 DOM 后停止刷新', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = [{ id: 'h_1', harnessId: 'echo', status: 'pending-approval', prompt: '校对字幕', createdAt: NOW }];
+      const f = fakeCtx({ state: { pending, runs: [] } });
+      bundle.panels.delegate.mount(f.ctx);
+      await vi.advanceTimersByTimeAsync(0);
+      const count = f.calls.length;
+      f.root.isConnected = false;
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(f.calls).toHaveLength(count);
     } finally {
       vi.useRealTimers();
     }

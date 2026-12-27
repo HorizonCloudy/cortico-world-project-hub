@@ -2816,8 +2816,9 @@ function mountDelegate(ctx) {
 
   function scheduleRefresh() {
     if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-    if (!state || !connected()) return;
-    const active = state.pending.length > 0 || state.runs.some((run) => ['pending-approval', 'running'].includes(run.status));
+    if (!connected()) return;
+    // 首次加载失败时 state 仍为空，也按空闲间隔继续重试；成功后照常渲染。
+    const active = !!state && (state.pending.length > 0 || state.runs.some((run) => ['pending-approval', 'running'].includes(run.status)));
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
       if (connected()) void load({ silent: true });
