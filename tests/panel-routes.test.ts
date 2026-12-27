@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { promises as fs } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,6 +34,46 @@ async function makeProject(name = '演示项目'): Promise<Project> {
 }
 
 describe('面板快捷路由', () => {
+  it('初始文档生成中断时只在创建回执告警，保留项目和已生成的文档', async () => {
+    const root = join(managed, 'partial');
+    await mkdir(join(root, 'TODO.md'), { recursive: true });
+    const created = await svc.panelInvoke('overview', 'create', [{ name: 'partial', parentDir: managed }]) as Project;
+    expect(created).toHaveProperty('scaffoldWarning', 'check-documents');
+    expect(await svc.getProject(created.id)).not.toHaveProperty('scaffoldWarning');
+    const original = await readFile(join(root, 'AGENTS.md'), 'utf8');
+    await rm(join(root, 'TODO.md'), { recursive: true });
+    const fill = await svc.scaffoldProject(created.id, 'ai');
+    expect(fill.skipped).toContain('AGENTS.md');
+    expect(fill.created).toContain('TODO.md');
+    expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe(original);
+  });
+
+  it('不支持硬链接时返回可识别的警告，创建权限不变', async () => {
+    const input = { name: 'links', parentDir: managed };
+    await expect(svc.createProject(input, 'ai')).rejects.toThrow();
+    const link = vi.spyOn(fs, 'link').mockRejectedValueOnce(Object.assign(new Error('unavailable'), { code: 'ENOTSUP' }));
+    try {
+      const created = await svc.panelInvoke('overview', 'create', [input]) as Project;
+      expect(created).toHaveProperty('scaffoldWarning', 'unsupported-links');
+      expect(await fs.readdir(created.rootDir)).toEqual([]);
+    } finally {
+      link.mockRestore();
+    }
+  });
+
+  it('跳过已有文档或关闭自动生成时不误报', async () => {
+    const root = join(managed, 'skip');
+    await mkdir(root);
+    await fs.writeFile(join(root, 'AGENTS.md'), 'manual');
+    const created = await svc.createProject({ name: 'skip', parentDir: managed }, 'human');
+    expect(created).not.toHaveProperty('scaffoldWarning');
+    expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe('manual');
+    ctx.cfg.scaffoldOnCreate = false;
+    const disabled = await svc.createProject({ name: 'disabled', parentDir: managed }, 'human');
+    expect(disabled).not.toHaveProperty('scaffoldWarning');
+    expect(await fs.readdir(disabled.rootDir)).toEqual([]);
+  });
+
   it('总览可完成引导、提案决定与任务完成', async () => {
     const other = join(scratch, 'other');
     await mkdir(other);

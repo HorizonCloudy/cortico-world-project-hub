@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Sandbox, SandboxError } from '../src/core/sandbox.ts';
+import { DocumentConflictError, Sandbox, SandboxError } from '../src/core/sandbox.ts';
 
 let root: string;
 let outside: string;
@@ -96,5 +97,107 @@ describe('Sandbox 路径围栏', () => {
   it('空纳管清单时 fail-closed', async () => {
     const empty = new Sandbox({ roots: [] });
     await expect(empty.readText(root, 'README.md')).rejects.toThrow(/不在任何纳管目录内/);
+  });
+});
+
+describe('独占新建', () => {
+  it('并发写同名新文件只有一个成功，失败方不覆盖结果', async () => {
+    const values = ['草稿甲', '草稿乙'];
+    const results = await Promise.allSettled(values.map(value => sb().writeText(root, 'draft.md', value, { overwrite: false })));
+    const winner = results.findIndex(r => r.status === 'fulfilled');
+    expect(winner).toBeGreaterThanOrEqual(0);
+    expect(results[1 - winner]).toMatchObject({ status: 'rejected', reason: expect.any(DocumentConflictError) });
+    expect((await sb().readText(root, 'draft.md')).text).toBe(values[winner]);
+  });
+
+  it.each(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'])('不支持硬链接时拒绝发布半成品，可在恢复后重试: %s', async code => {
+    const before = await fs.readdir(root);
+    const link = vi.spyOn(fs, 'link').mockRejectedValueOnce(Object.assign(new Error(), { code }));
+    try {
+      await expect(sb().writeText(root, 'new.md', '完整文档', { overwrite: false })).rejects.toThrow(/硬链接/);
+      expect(await fs.readdir(root)).toEqual(before);
+    } finally {
+      link.mockRestore();
+    }
+    await sb().writeText(root, 'new.md', '重新写入', { overwrite: false });
+    expect(await fs.readFile(join(root, 'new.md'), 'utf8')).toBe('重新写入');
+  });
+
+  it('硬链接失败不动抢先保存的文件，权限错误原样返回', async () => {
+    const link = vi.spyOn(fs, 'link');
+    try {
+      link.mockImplementationOnce(async (_, target) => {
+        await writeFile(target, '先保存');
+        throw Object.assign(new Error(), { code: 'ENOTSUP' });
+      });
+      await expect(sb().writeText(root, 'race.md', '后写', { overwrite: false })).rejects.toThrow(/硬链接/);
+      expect((await sb().readText(root, 'race.md')).text).toBe('先保存');
+      link.mockRejectedValueOnce(Object.assign(new Error(), { code: 'EACCES' }));
+      await expect(sb().writeText(root, 'blocked.md', '拒绝', { overwrite: false })).rejects.toMatchObject({ code: 'EACCES' });
+      await expect(fs.stat(join(root, 'blocked.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      link.mockRestore();
+    }
+  });
+});
+
+describe('同目录临时文件', () => {
+  it.each([['n', 227], ['文', 78]] as const)('合法长文件名可以新建并覆盖: %s × %d', async (char, count) => {
+    const name = char.repeat(count) + '.md';
+    const box = sb();
+    await box.writeText(root, name, '旧文', { overwrite: false });
+    const prior = await box.readText(root, name);
+    await box.writeText(root, name, '新文', { overwrite: true, expectedSha256: prior.sha256 });
+    expect(await fs.readFile(join(root, name), 'utf8')).toBe('新文');
+  });
+
+  it('临时文件只写了一部分就失败时，关闭并清理，保留原文', async () => {
+    const before = await fs.readdir(root);
+    const open = fs.open;
+    let partial = false;
+    const spy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await open(...args);
+      vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
+        await handle.write('片段');
+        partial = true;
+        throw Object.assign(new Error(), { code: 'ENOSPC' });
+      });
+      return handle;
+    });
+    try {
+      await expect(sb().writeText(root, 'README.md', '新文', { overwrite: true })).rejects.toMatchObject({ code: 'ENOSPC' });
+      expect(partial).toBe(true);
+      expect(await fs.readdir(root)).toEqual(before);
+      expect(await fs.readFile(join(root, 'README.md'), 'utf8')).toBe('hello world\n');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('临时名被占用时不删除其他写入者的文件', async () => {
+    const open = fs.open;
+    let other = '';
+    const spy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      other = String(args[0]);
+      await writeFile(other, '他人文件', { flag: 'wx' });
+      return open(...args);
+    });
+    try {
+      await expect(sb().writeText(root, 'new.md', '正文', { overwrite: false })).rejects.toMatchObject({ code: 'EEXIST' });
+      expect(await fs.readFile(other, 'utf8')).toBe('他人文件');
+      await expect(fs.stat(join(root, 'new.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('最终校验前已保存的外部内容触发冲突并保留', async () => {
+    const box = sb();
+    const prior = await box.readText(root, 'README.md');
+    await writeFile(join(root, 'README.md'), '外部内容');
+    await expect(box.writeText(root, 'README.md', '旧内容', {
+      overwrite: true, expectedSha256: prior.sha256,
+    })).rejects.toThrow(DocumentConflictError);
+    expect(await fs.readFile(join(root, 'README.md'), 'utf8')).toBe('外部内容');
   });
 });

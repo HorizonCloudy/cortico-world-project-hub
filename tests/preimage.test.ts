@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { promises as fs } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +31,40 @@ describe('前像账本(WAL)', () => {
     expect(undo.redoId).toBeTruthy();
     await log.undo(undo.redoId!);
     expect(await readFile(file, 'utf8')).toBe('v2');
+  });
+
+  it('长文件名可撤销、再撤销，不遗留临时文件', async () => {
+    const file = join(dataDir, 'x'.repeat(241) + '.md');
+    await writeFile(file, 'before');
+    const record = await log.begin('p_1', file, 'doc.write');
+    await writeFile(file, 'after');
+    await log.mark(record!.id, 'committed');
+    const entries = await fs.readdir(dataDir);
+    const undo = await log.undo(record!.id);
+    expect(await readFile(file, 'utf8')).toBe('before');
+    await log.undo(undo.redoId!);
+    expect(await readFile(file, 'utf8')).toBe('after');
+    expect(await fs.readdir(dataDir)).toEqual(entries);
+  });
+
+  it('撤销写回失败时保留原记录，不把后来的手动编辑当成撤销成功', async () => {
+    const file = join(dataDir, 'notes.md');
+    await writeFile(file, 'before');
+    const record = await log.begin('p_1', file, 'doc.write');
+    await writeFile(file, 'after');
+    await log.mark(record!.id, 'committed');
+    const initial = await fs.readdir(dataDir);
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('rename failed'));
+    try {
+      await expect(log.undo(record!.id)).rejects.toThrow('rename failed');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(await readFile(file, 'utf8')).toBe('after');
+    expect(await fs.readdir(dataDir)).toEqual(initial);
+    await writeFile(file, 'external edit');
+    expect((await log.reconcile()).committed).toBe(0);
+    expect((await log.list()).filter((r) => r.status === 'committed').map((r) => r.id)).toEqual([record!.id]);
   });
 
   it('对账:pending 按目标哈希判提交或中止', async () => {

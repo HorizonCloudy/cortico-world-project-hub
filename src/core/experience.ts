@@ -193,15 +193,19 @@ export function cosine(a: readonly number[], b: readonly number[]): number {
 }
 
 /** 切成小写词与记号(含中文连续段、错误码里的下划线与点);中文另补二元组,免得长句整段匹配不上。 */
-function terms(text: string): string[] {
-  const out: string[] = [];
+function terms(text: string): Map<string, boolean> {
+  // true 表示独立词；自动补的双字片段不能覆盖同名的独立词。
+  const out = new Map<string, boolean>();
   for (const raw of String(text || '')
     .toLowerCase()
     .split(/[^a-z0-9\u4e00-\u9fff_.-]+/)) {
     if (raw.length < 2) continue;
-    out.push(raw);
+    out.set(raw, true);
     if (/[\u4e00-\u9fff]/.test(raw) && raw.length > 2) {
-      for (let i = 0; i + 2 <= raw.length; i += 1) out.push(raw.slice(i, i + 2));
+      for (let i = 0; i + 2 <= raw.length; i += 1) {
+        const pair = raw.slice(i, i + 2);
+        if (!out.has(pair)) out.set(pair, false);
+      }
     }
   }
   return out;
@@ -213,7 +217,7 @@ function terms(text: string): string[] {
  */
 export function lexicalScore(card: ExperienceCard, query: string): number {
   const queryTerms = terms(query);
-  if (!queryTerms.length) return 0;
+  if (!queryTerms.size) return 0;
   const fields: Array<[string, number]> = [
     [card.title, 3],
     [card.whenToUse, 2],
@@ -224,12 +228,19 @@ export function lexicalScore(card: ExperienceCard, query: string): number {
     [card.exitRule, 1],
   ].map(([text, weight]) => [String(text).toLowerCase(), weight as number]);
   let score = 0;
-  for (const term of new Set(queryTerms)) {
+  let matches = 0;
+  let fullMatch = false;
+  for (const [term, whole] of queryTerms) {
     let weight = 0;
     for (const [text, fieldWeight] of fields) if (text.includes(term)) weight = Math.max(weight, fieldWeight);
-    score += weight;
+    if (weight > 0) {
+      matches++;
+      fullMatch ||= whole;
+      score += weight;
+    }
   }
-  return score;
+  // 单个双字片段可能只是偶合；完整词、标题命中和多片段匹配保留原权重。
+  return matches === 1 && !fullMatch && score < 3 ? score / 2 : score;
 }
 
 /** 按错误码挑最相关的卡,再按词法相关、净分、新旧排序,最后按 token 预算截断。 */

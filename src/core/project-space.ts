@@ -14,7 +14,7 @@
 import path from 'node:path';
 import { MAIN_DIR_ID, parseDirectoryAddress, type Project, type ProjectDirectory } from './model.ts';
 import { PreimageLog } from './preimage.ts';
-import { Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
+import { DocumentConflictError, MissingPathError, Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
 import type { ProjectStore } from './store.ts';
 
 /**
@@ -145,7 +145,7 @@ export class ProjectSpace {
     const address = parseDirectoryAddress(rel);
     if (!address) return { root: project.rootDir, rel };
     const dir = (project.directories ?? []).find((d) => d.id === address.id);
-    if (!dir) throw new SandboxError(`目录不存在或已移除:${address.id}`);
+    if (!dir) throw new MissingPathError(`目录不存在或已移除:${address.id}`);
     if (!address.rest.trim()) throw new SandboxError(`路径缺少 @${address.id}/ 之后的文件部分`);
     const root = await this.deps.sandbox().resolveProjectRoot(dir.path);
     return { root, rel: address.rest };
@@ -187,12 +187,13 @@ export class ProjectSpace {
       const file = await sandbox.readText(at.root, at.rel, { maxChars: 10_000_000 });
       existing = { sha256: file.sha256, text: file.text };
     } catch (error) {
-      if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+      if (!(error instanceof MissingPathError)) throw error;
     }
+    if (!existing && opts.expectedSha256) throw new DocumentConflictError('文档已被移除，请重新读取后再写。');
     if (existing && opts.expectedSha256 && existing.sha256 !== opts.expectedSha256) {
-      throw new Error(`文档已被外部修改(当前 ${existing.sha256.slice(0, 12)}…,期望 ${opts.expectedSha256.slice(0, 12)}…)。请重新读取后再写。`);
+      throw new DocumentConflictError(`文档已被外部修改(当前 ${existing.sha256.slice(0, 12)}…,期望 ${opts.expectedSha256.slice(0, 12)}…)。请重新读取后再写。`);
     }
-    if (opts.mode === 'create' && existing) throw new Error('文档已存在;要覆盖请用 replace,要追加请用 append');
+    if (opts.mode === 'create' && existing) throw new DocumentConflictError('文档已存在;要覆盖请用 replace,要追加请用 append');
     if (existing && !opts.overwriteOk) throw new Error('当前配置不允许覆盖已有文档(只能新建或追加)');
     const appended = existing ? (existing.text.endsWith('\n') ? existing.text + content : `${existing.text}\n${content}`) : content;
     const next = opts.mode === 'append' ? appended : content;
@@ -202,14 +203,14 @@ export class ProjectSpace {
     let preimage: { id: string } | null = null;
     if (existing) {
       const resolved = await sandbox.resolveForRead(at.root, at.rel);
-      // 前像 WAL:先记原内容,写成功才提交;失败则中止,崩溃时按哈希对账。
-      preimage = await this.deps.preimages.begin(project.id, resolved.absolute, 'doc.write');
-      // 备份清单继续保留,面板的备份恢复流程仍可用。
-      backupId = (await this.deps.store.backup(project.id, resolved.absolute)).id;
+      // 备份失败时目标尚未写入，不能留下重启时可能误判的 pending 记录。
+      const backup = await this.deps.store.backup(project.id, resolved.absolute);
+      backupId = backup.id;
+      preimage = await this.deps.preimages.begin(project.id, resolved.absolute, 'doc.write', backup.backupPath);
     }
     let result: { existed: boolean; bytes: number; sha256: string };
     try {
-      result = await sandbox.writeText(at.root, at.rel, next, { overwrite: !!existing, createParents: true });
+      result = await sandbox.writeText(at.root, at.rel, next, { overwrite: !!existing, createParents: true, expectedSha256: opts.expectedSha256 });
     } catch (error) {
       if (preimage) await this.deps.preimages.mark(preimage.id, 'aborted', 'write failed');
       throw error;
@@ -247,13 +248,18 @@ export class ProjectSpace {
     const sandbox = this.deps.sandbox();
     const resolved = await sandbox.resolveForWrite(at.root, at.rel, { createParents: true });
     await this.assertNotInternal(resolved.absolute);
-    let current = initial;
+    let current: { text: string; sha256: string } | undefined;
     try {
-      current = (await sandbox.readText(at.root, at.rel, { maxChars: 10_000_000 })).text;
+      current = await sandbox.readText(at.root, at.rel, { maxChars: 10_000_000 });
     } catch (error) {
-      if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+      if (!(error instanceof MissingPathError)) throw error;
     }
-    const result = await sandbox.writeText(at.root, at.rel, next(current), { overwrite: true, createParents: true });
+    // 初次追加也要独占新建。已有文件只允许写回读取时的版本。
+    const result = await sandbox.writeText(at.root, at.rel, next(current?.text ?? initial), {
+      overwrite: !!current,
+      createParents: true,
+      expectedSha256: current?.sha256,
+    });
     return { path: file, bytes: result.bytes };
   }
 
@@ -279,7 +285,7 @@ export class ProjectSpace {
     let inner: string | undefined;
     if (address) {
       const dir = dirs.find((d) => d.id === address.id);
-      if (!dir) throw new SandboxError(`目录不存在或已移除:${address.id}`);
+      if (!dir) throw new MissingPathError(`目录不存在或已移除:${address.id}`);
       targets = [dir];
       inner = address.rest || undefined;
     } else if (prefix) {

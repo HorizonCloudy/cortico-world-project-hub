@@ -1,9 +1,10 @@
 /**
  * 崩溃安全的持久化原语:同目录临时文件 + rename。
  *
- * 全仓的原子写只有这一个实现:同一个语义(写一半崩溃不留半文件)、同一套失败清理。
- * 领域存储只保留自己的 schema 与业务规则。
+ * 领域数据(项目 JSON、清单等)的原子写统一走这里:同一个语义(写一半崩溃不留半文件)、同一套失败清理。
+ * 项目空间文档写入与备份/回收站暂存另有目录级策略(见 sandbox.ts 的 writeText、store.ts 的 publishCopy)。
  */
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -15,9 +16,15 @@ export interface AtomicWriteOptions {
 /** 原子写文本或字节。 */
 export async function writeFileAtomic(file: string, data: string | Uint8Array, opts?: AtomicWriteOptions): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  // 目标名可能已经达到文件系统上限。独占创建成功后才负责清理。
+  const tmp = path.join(path.dirname(file), `.project-hub-${randomUUID()}.tmp`);
+  const handle = await fs.open(tmp, 'wx', opts?.mode);
   try {
-    await fs.writeFile(tmp, data, opts?.mode === undefined ? undefined : { mode: opts.mode });
+    try {
+      await handle.writeFile(data);
+    } finally {
+      await handle.close();
+    }
     await fs.rename(tmp, file);
   } catch (error) {
     await fs.rm(tmp, { force: true }).catch(() => {});

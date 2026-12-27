@@ -108,6 +108,14 @@ describe('经验卡', () => {
     expect(selectCards(await store.list(), { vectors }).ids[0]).toBe(b.id);
   });
 
+  it('长句只碰到适用条件里的孤立双字片段不足以选卡，完整短词与多处命中仍有效', async () => {
+    await store.propose({ title: '校准传感器', whenToUse: '仓库温度异常时', exitRule: '读数稳定' }, 'ai');
+    const cards = (await store.list()).map((c) => ({ ...c, enabled: true }));
+    expect(selectCards(cards, { text: '如何为仓库设计新标志' }).ids).toEqual([]);
+    expect(selectCards(cards, { text: '温度' }).ids).toHaveLength(1);
+    expect(selectCards(cards, { text: '发现温度异常怎么办' }).ids).toHaveLength(1);
+  });
+
   it('有查询文本时，不相关的卡一张都不注入', async () => {
     await store.propose({ title: '先备份再覆盖', whenToUse: '覆盖文档前', exitRule: '回执含 backupId' }, 'ai');
     await store.propose({ title: '小步提交', whenToUse: '改代码时', exitRule: '测试通过' }, 'ai');

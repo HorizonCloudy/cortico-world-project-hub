@@ -5,7 +5,7 @@
  * 不用逐个 throw 点改。分类只做「已知类别 → 固定建议」的映射,不隐藏原始错误文本。
  */
 import { ExperienceError } from './experience.ts';
-import { SandboxError } from './sandbox.ts';
+import { DocumentConflictError, SandboxError, UnsupportedHardLinkError } from './sandbox.ts';
 import { RevisionConflictError } from './store.ts';
 
 export interface ForgeErrorPayload {
@@ -37,6 +37,12 @@ export function classifyError(error: unknown): ForgeErrorPayload {
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof RevisionConflictError) {
     return { code: 'PROJECT_REVISION_CONFLICT', message, nextAction: '重新读取项目(revision 已变化)后再改' };
+  }
+  if (error instanceof DocumentConflictError) {
+    return { code: 'PROJECT_DOC_CONFLICT', message, nextAction: '重新读取文档或项目后再写;同步冲突请等编辑结束后重试同步' };
+  }
+  if (error instanceof UnsupportedHardLinkError) {
+    return { code: 'PROJECT_HARDLINK_UNSUPPORTED', message, nextAction: '请改用支持硬链接的目录,再重试新建或补建文档' };
   }
   if (error instanceof SandboxError) {
     return { code: 'PROJECT_PATH_DENIED', message, nextAction: '确认路径在纳管目录内、是相对路径,且未命中拒止表' };
