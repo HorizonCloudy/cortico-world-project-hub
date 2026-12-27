@@ -14,7 +14,7 @@
 import path from 'node:path';
 import { MAIN_DIR_ID, parseDirectoryAddress, type Project, type ProjectDirectory } from './model.ts';
 import { PreimageLog } from './preimage.ts';
-import { DocumentConflictError, Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
+import { DocumentConflictError, MissingPathError, Sandbox, SandboxError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
 import type { ProjectStore } from './store.ts';
 
 /**
@@ -145,7 +145,7 @@ export class ProjectSpace {
     const address = parseDirectoryAddress(rel);
     if (!address) return { root: project.rootDir, rel };
     const dir = (project.directories ?? []).find((d) => d.id === address.id);
-    if (!dir) throw new SandboxError(`目录不存在或已移除:${address.id}`);
+    if (!dir) throw new MissingPathError(`目录不存在或已移除:${address.id}`);
     if (!address.rest.trim()) throw new SandboxError(`路径缺少 @${address.id}/ 之后的文件部分`);
     const root = await this.deps.sandbox().resolveProjectRoot(dir.path);
     return { root, rel: address.rest };
@@ -187,7 +187,7 @@ export class ProjectSpace {
       const file = await sandbox.readText(at.root, at.rel, { maxChars: 10_000_000 });
       existing = { sha256: file.sha256, text: file.text };
     } catch (error) {
-      if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+      if (!(error instanceof MissingPathError)) throw error;
     }
     if (!existing && opts.expectedSha256) throw new DocumentConflictError('文档已被移除，请重新读取后再写。');
     if (existing && opts.expectedSha256 && existing.sha256 !== opts.expectedSha256) {
@@ -252,7 +252,7 @@ export class ProjectSpace {
     try {
       current = await sandbox.readText(at.root, at.rel, { maxChars: 10_000_000 });
     } catch (error) {
-      if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+      if (!(error instanceof MissingPathError)) throw error;
     }
     // 初次追加也要独占新建。已有文件只允许写回读取时的版本。
     const result = await sandbox.writeText(at.root, at.rel, next(current?.text ?? initial), {
@@ -285,7 +285,7 @@ export class ProjectSpace {
     let inner: string | undefined;
     if (address) {
       const dir = dirs.find((d) => d.id === address.id);
-      if (!dir) throw new SandboxError(`目录不存在或已移除:${address.id}`);
+      if (!dir) throw new MissingPathError(`目录不存在或已移除:${address.id}`);
       targets = [dir];
       inner = address.rest || undefined;
     } else if (prefix) {

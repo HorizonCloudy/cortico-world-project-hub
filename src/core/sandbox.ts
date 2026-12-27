@@ -24,7 +24,7 @@ export class SandboxError extends Error {
 
 export class UnsupportedHardLinkError extends SandboxError {}
 export class DocumentConflictError extends Error {}
-class MissingPathError extends SandboxError {}
+export class MissingPathError extends SandboxError {}
 
 function errorCode(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | null)?.code;
@@ -192,7 +192,7 @@ export class Sandbox {
     try {
       real = await canonicalPath(projectRoot);
     } catch {
-      throw new SandboxError(`项目根目录不存在或不可读:${projectRoot}`);
+      throw new MissingPathError(`项目根目录不存在或不可读:${projectRoot}`);
     }
     const st = await fs.stat(real);
     if (!st.isDirectory()) throw new SandboxError(`项目根不是目录:${projectRoot}`);

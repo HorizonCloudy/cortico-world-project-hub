@@ -45,7 +45,7 @@ import {
   type StepStatus,
   type TodoStatus,
 } from './model.ts';
-import { DEFAULT_DENY_PATTERNS, DocumentConflictError, Sandbox, SandboxError, UnsupportedHardLinkError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
+import { DEFAULT_DENY_PATTERNS, DocumentConflictError, MissingPathError, Sandbox, UnsupportedHardLinkError, canonicalPath, isPathInside, normalizePath, samePath } from './sandbox.ts';
 import {
   AUTO_BEGIN,
   AUTO_END,
@@ -420,7 +420,7 @@ export class ProjectHubService {
           const file = await this.space.read({ rootDir: doc.rootDir, directories: doc.directories }, doc.path, { maxChars: 1 });
           return { hash: file.sha256, size: file.bytes };
         } catch (error) {
-          if (error instanceof SandboxError && /不存在/.test(error.message)) return null;
+          if (error instanceof MissingPathError) return null;
           throw error;
         }
       },
@@ -772,7 +772,7 @@ export class ProjectHubService {
         try {
           current = await this.space.read(project, file, { maxChars: 10_000_000 });
         } catch (error) {
-          if (!(error instanceof SandboxError && /不存在/.test(error.message))) throw error;
+          if (!(error instanceof MissingPathError)) throw error;
           if (initial === undefined) return false;
           await this.space.write(project, file, initial, { mode: 'create', overwriteOk: false });
           return true;
