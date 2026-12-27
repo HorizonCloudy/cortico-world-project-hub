@@ -12,6 +12,7 @@ import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { newId, parseProject, summarize, type Project, type ProjectSummary } from './model.ts';
 import { writeFileAtomic, writeJsonAtomic } from './persist.ts';
+import { samePath } from './sandbox.ts';
 
 export type AuditActor = 'ai' | 'human' | 'harness' | 'system';
 
@@ -529,11 +530,11 @@ export class ProjectStore {
     const trash = file === this.trashManifest;
     if (trash && (typeof e.reason !== 'string' || (e.cleanupPending !== undefined && e.cleanupPending !== true))) return false;
     const stored = trash ? e.trashedPath : e.backupPath;
-    if (!absolute(stored) || path.normalize(stored) !== stored || stored === e.originalPath) return false;
-    // 旧版可以直接存放在清单旁边，新版按项目分目录。
+    if (!absolute(stored) || path.normalize(stored) !== stored || samePath(stored, e.originalPath)) return false;
+    // 旧版可以直接存放在清单旁边，新版按项目分目录。路径比较按平台处理大小写。
     const root = path.dirname(file);
     return path.basename(stored).startsWith(e.id + '-') &&
-      (path.dirname(stored) === root || path.dirname(stored) === path.join(root, e.projectId));
+      (samePath(path.dirname(stored), root) || samePath(path.dirname(stored), path.join(root, e.projectId)));
   }
 
   private async readManifest<T>(file: string): Promise<T[]> {
@@ -544,7 +545,12 @@ export class ProjectStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
     }
-    const data: unknown = JSON.parse(raw);
+    let data: unknown;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new StoreError('清单格式错误，已停止操作');
+    }
     if (!Array.isArray(data) || !data.every((x) => this.validEntry(x, file)) ||
         new Set(data.map((x) => x.id)).size !== data.length) {
       throw new StoreError('清单格式错误，已停止操作');
@@ -599,10 +605,19 @@ export class ProjectStore {
     });
     if (current && !current.isFile()) throw new StoreError('原位置不是普通文件，已停止恢复');
     let replacedTo: string | undefined;
-    await publishCopy(entry.backupPath, entry.originalPath, current ? async () => {
-      const trashed = await this.trash(entry.projectId, entry.originalPath, `restore-backup:${id}`);
-      replacedTo = trashed.trashedPath;
-    } : undefined);
+    try {
+      await publishCopy(entry.backupPath, entry.originalPath, current ? async () => {
+        const trashed = await this.trash(entry.projectId, entry.originalPath, `restore-backup:${id}`);
+        replacedTo = trashed.trashedPath;
+      } : undefined);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new StoreError(replacedTo
+          ? `恢复时原位置被其他程序抢先创建，已保留该文件；被移走的版本可在回收站找回:${entry.originalPath}`
+          : `原位置已有文件或恢复时被抢先创建，已停止恢复并保留该文件:${entry.originalPath}`);
+      }
+      throw error;
+    }
     return { restoredTo: entry.originalPath, replacedTo };
   }
 

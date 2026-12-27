@@ -270,7 +270,7 @@ describe('ProjectStore', () => {
     const manifest = join(store.trashDir, 'manifest.json');
     await writeFile(file, 'original');
     await writeFile(manifest, '{broken');
-    await expect(store.trash('p_1', file, 'test')).rejects.toThrow();
+    await expect(store.trash('p_1', file, 'test')).rejects.toThrow(/清单格式错误/);
     expect(await readFile(manifest, 'utf8')).toBe('{broken');
     expect(await readFile(file, 'utf8')).toBe('original');
   });
@@ -338,7 +338,7 @@ describe('ProjectStore', () => {
       await writeFile(file, 'external', { flag: 'wx' });
       return entry;
     });
-    await expect(store.restoreBackup(backup.id)).rejects.toMatchObject({ code: 'EEXIST' });
+    await expect(store.restoreBackup(backup.id)).rejects.toThrow(/原位置被其他程序抢先创建/);
     expect(await readFile(file, 'utf8')).toBe('external');
     expect(await readFile(backup.backupPath, 'utf8')).toBe('old');
     expect(await readFile((await store.listTrash())[0].trashedPath, 'utf8')).toBe('new');
